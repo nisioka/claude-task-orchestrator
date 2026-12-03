@@ -11,7 +11,7 @@
    npx tsx {{coreDir}}/src/cli/personal-issue-detail.ts <ISSUE-ID> --comments=40
    ```
 
-2. このイシューの既存の PR を探す。`gh pr list --state all --search "<課題識別子>"` と、ブランチ名に小文字の課題識別子を含む PR を見て、`git fetch` の後に `git merge-base --is-ancestor <ブランチ> origin/<基底ブランチ>` で入っているかを確かめます。入っていれば PR を重ねず、残りの差分だけを実装し、入っていたものを報告に書きます
+2. このイシューの既存の PR を探す。`gh pr list --state all --search "<課題識別子>"` と、ブランチ名に小文字の課題識別子を含む PR を見ます。基底ブランチへ `MERGED` になった PR は、squash merge でブランチが祖先にならなくても入っています。それ以外は `git fetch` の後に `git merge-base --is-ancestor <ブランチ> origin/<基底ブランチ>` で入っているかを確かめます。入っていれば PR を重ねず、残りの差分だけを実装し、入っていたものを報告に書きます
 3. 居場所を確かめる。`git rev-parse --show-toplevel` が指示ファイルの worktree と違う、ブランチが違う、身に覚えのない未コミットの変更がある、のどれかなら**作業を始めずに報告してください。** 新しい worktree を作って移ることもしません
 4. リポジトリの `setupPrompt` を読む。作業環境の作り方・検証コマンド・固有の落とし穴があります。worktree を作る部分は済んでいるので飛ばします
 

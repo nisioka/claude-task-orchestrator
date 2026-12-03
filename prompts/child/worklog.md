@@ -8,6 +8,7 @@
 - **足すときは読み直さず、Bash で追記します。** Edit や Write は使いません
 
   ```bash
+  mkdir -p ~/.local/state/ai-orchestrator/worklog
   cat >> ~/.local/state/ai-orchestrator/worklog/<子の名前>.md <<'LOG'
   - <時刻> 試したこと: <コマンドや修正>。結果: <要の1行>。捨てた理由: <なぜ駄目か>。次: <代わりに選んだ道>
   LOG

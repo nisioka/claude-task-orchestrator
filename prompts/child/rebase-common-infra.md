@@ -14,8 +14,8 @@
 ## 進め方
 
 1. `gh pr view <番号> -R <owner>/<repo> --json mergeable,mergeStateStatus,headRefName,baseRefName` で、実際に競合しているかと基底ブランチを確かめる。綺麗なら、その事実を報告して終える。無意味な force push はしない
-2. あなたは PR のブランチの worktree の中で起動されています。`git status -sb` で、PR のブランチにいて未コミットの変更が無いことを確かめる。続けて `git fetch origin <branch>` でリモートの先端を取り、`git merge-base --is-ancestor origin/<branch> HEAD` で手元の履歴に含まれていることを確かめる。どちらかが違えば作業を始めずに報告する。新しい worktree を作って移らない。ここで取った `origin/<branch>` の SHA を、force push の lease の旧先端 SHA に使う
-3. 基底ブランチを rebase で取り込み、競合を解消する。**どちらの変更も捨てない**
+2. あなたは PR のブランチの worktree の中で起動されています。`git status -sb` で、PR のブランチにいて未コミットの変更が無いことを確かめる。続けて `git fetch origin <branch>` でリモートの先端を取り、`git rev-parse HEAD origin/<branch>` の2つが一致することを確かめる。手元が古いか、未公開のコミットがあると一致しない。どちらかが違えば作業を始めずに報告する。新しい worktree を作って移らない。ここで取った `origin/<branch>` の SHA を、force push の lease の旧先端 SHA に使う
+3. `git fetch origin <基底ブランチ>` のあと `git rebase origin/<基底ブランチ>` で取り込み、競合を解消する。**どちらの変更も捨てない**
 4. 自分のブランチだけを force push し、MERGEABLE / CLEAN と CI の結果を確かめる
 
 試して捨てた方法は作業ログに足し、CI は `ci-wait.md` のとおりに待ってください。
