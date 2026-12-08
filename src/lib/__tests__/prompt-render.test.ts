@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import {
   CORE_DIR,
+  danglingRulePointers,
+  headingsInsideFences,
   modelFlags,
   relativeCliInvocations,
   renderChildRules,
@@ -422,6 +424,56 @@ describe("relativeCliInvocations", () => {
   });
 });
 
+describe("danglingRulePointers", () => {
+  const files = (entries: Record<string, string>) => new Map(Object.entries(entries));
+
+  it("passes a pointer to a file and a section that are there", () => {
+    expect(
+      danglingRulePointers(
+        files({
+          "child/impl.md": "読め: /out/child/common.md\n`common.md` の「渡すとき」のとおり\n",
+          "child/common.md": "# 共通\n\n## 渡すとき\n",
+        }),
+        "/out",
+      ),
+    ).toEqual([]);
+  });
+
+  it("reports an absolute path to a rule file that was not rendered", () => {
+    expect(danglingRulePointers(files({ "orchestrator.md": "読め: /out/child/gone.md\n" }), "/out"))
+      .toEqual(["orchestrator.md: child/gone.md が無い"]);
+  });
+
+  it("reports a section the named file does not have", () => {
+    // 見出しを変えても参照する側の文は正しく見えたまま残る
+    expect(
+      danglingRulePointers(
+        files({
+          "child/impl.md": "`common.md` の「人間へ渡すとき」\n",
+          "child/common.md": "## 渡すとき\n",
+        }),
+        "/out",
+      ),
+    ).toEqual(["child/impl.md: child/common.md に節「人間へ渡すとき」が無い"]);
+  });
+
+  it("reads a pointer written with the child directory too", () => {
+    expect(
+      danglingRulePointers(files({ "orchestrator.md": "`child/common.md` の「渡すとき」\n" }), "/out"),
+    ).toEqual(["orchestrator.md: child/common.md が無い"]);
+  });
+});
+
+describe("headingsInsideFences", () => {
+  it("reports a template line that grep would list as a section", () => {
+    expect(headingsInsideFences("## 本物\n\n```\n## 書く見出し\n```\n")).toEqual(["## 書く見出し"]);
+  });
+
+  it("passes an indented fence and deeper headings", () => {
+    expect(headingsInsideFences("  ```\n  ## 書く見出し\n  ```\n```\n### 小見出し\n```\n")).toEqual([]);
+  });
+});
+
 describe("the prompts this repository ships", () => {
   it("invokes every CLI by an absolute path once rendered", async () => {
     // 実測: core を submodule にした際、`{{coreDir}}` の付け忘れが6行残り、
@@ -437,5 +489,39 @@ describe("the prompts this repository ships", () => {
     expect(offenders).toEqual([]);
     expect(written.length).toBeGreaterThan(0);
     rmSync(out, { recursive: true, force: true });
+  });
+
+  it("points only at rule files and sections that exist", async () => {
+    const out = mkdtempSync(join(tmpdir(), "prompt-guard-"));
+    try {
+      const written = await renderPrompts("prompts", out, NAMES, "/repo", "/core");
+      const files = new Map(written.map((rel) => [rel, readFileSync(join(out, rel), "utf-8")]));
+
+      expect(danglingRulePointers(files, out)).toEqual([]);
+      expect(
+        [...files].flatMap(([rel, text]) => headingsInsideFences(text).map((line) => `${rel}: ${line}`)),
+      ).toEqual([]);
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
+  });
+
+  it("starts every child on the common rules", async () => {
+    // 指示ファイルに挙げ忘れても、起動プロンプトが読ませる
+    const out = mkdtempSync(join(tmpdir(), "prompt-guard-"));
+    try {
+      await renderPrompts("prompts", out, NAMES, "/repo", "/core");
+      const launches = readFileSync(join(out, "orchestrator.md"), "utf-8")
+        .split("\n")
+        .filter((line) => line.includes("指示ファイル $F を読んで"));
+
+      expect(launches.length).toBeGreaterThanOrEqual(2);
+      for (const line of launches) {
+        expect(line).toContain(`${out}/child/common.md`);
+        expect(line).toContain("丸ごと読まず");
+      }
+    } finally {
+      rmSync(out, { recursive: true, force: true });
+    }
   });
 });

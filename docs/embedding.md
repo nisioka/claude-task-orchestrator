@@ -22,6 +22,11 @@ ORCHESTRATOR_PROMPT_SOURCE_DIRS=/path/to/core/prompts,/path/to/your-repo/prompts
 ORCHESTRATOR_REPO_DIR=/path/to/your-repo
 ```
 
+子は起動プロンプトで `child/common.md` を渡され、ルールのファイルを丸ごとではなく節ごとに読む。
+`grep -n '^## '` で見出しを並べ、見出しが「とき」で終わる節はその場面に来てから読む。足すファイルも
+この形で書く。どの子にも当てはまる規則は `common.md` にあるので書き写さず、別のファイルの節を指すときは
+`` `common.md` の「人間へ渡すとき」 `` の形で書く。コードブロックの中に `## ` で始まる行を置かない。
+
 プロンプトの中では **`{{coreDir}}` が core、`{{repoDir}}` が取り込んだ側**を指す。
 core の CLI を叩くなら `{{coreDir}}/src/cli/…`、取り込んだ側のスクリプトなら
 `{{repoDir}}/scripts/…`。単体で動かすときは両方が同じ場所になる。

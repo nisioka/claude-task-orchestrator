@@ -221,6 +221,61 @@ export function relativeCliInvocations(text: string): string[] {
   return offenders;
 }
 
+/** `` `x.md` の「節」`` — a rule file named by its bare name, and one section of it. */
+const SECTION_POINTER = /`(?:child\/)?([\w-]+\.md)` の「([^」]+)」/g;
+
+/**
+ * Pointers to a rule file, or to a section of one, that the rendered tree does not have.
+ *
+ * A child reads a rule file section by section, and is sent from one file to a
+ * named section of another when it reaches that scene. Renaming a heading or a
+ * file leaves every pointer to it reading exactly like a correct one; the child
+ * that follows it finds nothing, at the moment it needed the rule.
+ *
+ * `files` maps each rendered path, relative to `promptDir`, to its text. A bare
+ * file name refers to the child rule directory, which is how the rule files
+ * name each other.
+ */
+export function danglingRulePointers(files: Map<string, string>, promptDir: string): string[] {
+  const absolute = new RegExp(
+    `${promptDir.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/(child/[\\w-]+\\.md)`,
+    "g",
+  );
+  const offenders: string[] = [];
+
+  for (const [rel, text] of files) {
+    for (const match of text.matchAll(absolute)) {
+      if (!files.has(match[1])) offenders.push(`${rel}: ${match[1]} が無い`);
+    }
+    for (const match of text.matchAll(SECTION_POINTER)) {
+      const target = files.get(`child/${match[1]}`);
+      if (target === undefined) {
+        offenders.push(`${rel}: child/${match[1]} が無い`);
+      } else if (!target.split("\n").includes(`## ${match[2]}`)) {
+        offenders.push(`${rel}: child/${match[1]} に節「${match[2]}」が無い`);
+      }
+    }
+  }
+  return offenders;
+}
+
+/**
+ * Lines inside a code fence that a child would take for a section heading.
+ *
+ * The children list a rule file's sections with `grep -n '^## '`. A template
+ * in a fence that starts with `## ` shows up in that list as a section, and the
+ * child reads the wrong range. Indent the fence to keep it out.
+ */
+export function headingsInsideFences(text: string): string[] {
+  const offenders: string[] = [];
+  let fenced = false;
+  for (const line of text.split("\n")) {
+    if (line.trimStart().startsWith("```")) fenced = !fenced;
+    else if (fenced && line.startsWith("## ")) offenders.push(line);
+  }
+  return offenders;
+}
+
 export function renderPromptText(text: string, context: RenderContext): string {
   return renameStatuses(substitutePaths(text, context), context.names);
 }
