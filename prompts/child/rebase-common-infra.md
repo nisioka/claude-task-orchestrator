@@ -16,9 +16,9 @@
 1. `gh pr view <番号> -R <owner>/<repo> --json mergeable,mergeStateStatus,headRefName,baseRefName` で、実際に競合しているかと基底ブランチを確かめる。綺麗なら、その事実を報告して終える。無意味な force push はしない
 2. あなたは PR のブランチの worktree の中で起動されています。`git status -sb` で、PR のブランチにいて未コミットの変更が無いことを確かめる。続けて `git fetch origin <branch>` でリモートの先端を取り、`git rev-parse HEAD origin/<branch>` の2つが一致することを確かめる。手元が古いか、未公開のコミットがあると一致しない。どちらかが違えば作業を始めずに報告する。新しい worktree を作って移らない。ここで取った `origin/<branch>` の SHA を、force push の lease の旧先端 SHA に使う
 3. `git fetch origin <基底ブランチ>` のあと `git rebase origin/<基底ブランチ>` で取り込み、競合を解消する。**どちらの変更も捨てない**
-4. 自分のブランチだけを force push し、MERGEABLE / CLEAN と CI の結果を確かめる
+4. 自分のブランチだけを force push し、MERGEABLE / CLEAN と CI の結果を確かめる。CI は `{{promptDir}}/child/ci-wait.md` のとおりに待つ
 
-試して捨てた方法は作業ログに足し、CI は `ci-wait.md` のとおりに待ってください。
+試して捨てた方法は作業ログに足してください。
 
 ## Terraform / インフラ特有の注意
 
@@ -31,28 +31,23 @@
 
 ## 守ること
 
-- **PR をマージしない**
-- 保護対象ブランチへ直接 push しない。force push は自分のブランチだけ
+- force push は自分のブランチだけ
 - push 前に、今のリモートの先端を控える
-- PR の文章・コミットメッセージ・他の課題管理へ書く文章に書いてよい識別子は、その PR が元から使っている課題管理の識別子だけ。タスクソースの番号・URL やこの仕組みの説明を書かない
-- 自分のタスクソース以外の課題管理へは、人間が明示的に依頼した範囲でだけ書く
-- Slack へ書き込まない
-- `.github/workflows/**`、`**/.env*`、秘密鍵の類に触らない
-- **認証情報や MFA コードの入力待ちになるコマンドを実行しない。** 要求されたら、そのコマンドは諦めて報告する
+- PR の文章・コミットメッセージ・他の課題管理へ書く文章に書いてよい識別子は、その PR が元から使っている課題管理の識別子だけ。タスクソースの URL も書かない
 - force push が権限で拒否されたら、回避せず報告する
 
-## 完了したら報告に含めること
+## 終えるとき
+
+報告に次を含めます。
 
 - 実際に競合していたか。していたなら何がどう衝突し、どう解決したかを1〜2文で
 - PR が MERGEABLE / CLEAN に戻ったこと。CI の結果
 - 同じ変更が要る他の環境が無いかを確かめた結果
 - worktree の絶対パス
 - 他の課題管理へ書いたなら、そのチケットの識別子と書いた内容
-- **確かめられていないこと。** `plan` を流していないことは書く。規約どおりの PR の `base` や draft の別、実機での確認は書かない
+- **確かめられていないこと。** `plan` を流していないことは書く
 
-## 渡す先までステータスを動かす
-
-担当者を人間へ変えるとき、ステータスを `In Progress` のまま置かないでください。rebase を通して PR が MERGEABLE に戻ったなら `In Review`、手で解決すべきファイルが多すぎて着手せずに渡すなら `Wait` です。`Done` / `Canceled` / `Duplicate` へは動かしません。
+`common.md` の「人間へ渡すとき」のとおりに渡します。ステータスを `In Progress` のまま置かないでください。rebase を通して PR が MERGEABLE に戻ったなら `In Review`、手で解決すべきファイルが多すぎて着手せずに渡すなら `Wait` です。`Done` / `Canceled` / `Duplicate` へは動かしません。
 
 ```bash
 npx tsx {{coreDir}}/src/cli/personal-status.ts --id=<ISSUE-ID> --status="In Review"
