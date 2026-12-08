@@ -23,3 +23,5 @@ sleep・ループ・pgrep・自作の監視・Monitor・`gh pr checks --watch`�
 | `closed` | 待つものは無い |
 
 head が途中で変わると、`ci-wait` は新しい head に乗り換えて待ち続けます。ボットの push で終わったと読まないでください。レビューのコメントは、CI が終わったあとに1回読みます。引き継ぎには CI の待ち方を書きません。
+
+CI が終わったあとに追加で push する前に、`gh pr view <番号> --json state` で PR が `OPEN` かを見ます。`MERGED` なら push せず、人間へ渡します。
