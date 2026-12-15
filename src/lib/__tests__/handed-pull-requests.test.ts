@@ -1,8 +1,13 @@
+import { execFileSync } from "node:child_process";
+import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, it, expect } from "vitest";
 import {
   classifyRebase,
   findHandedPullRequests,
   mentionsCommit,
+  REAL_HANDED_IO,
   renderRebaseCandidates,
   parseNumstatZ,
   parsePorcelainZ,
@@ -209,8 +214,8 @@ describe("findHandedPullRequests", () => {
       expect(found.unreadableLocalPatch).toBe("/patches/local.patch");
     });
 
-    it("reads the patch once for every worktree of the repository", async () => {
-      let reads = 0;
+    it("reads the patch once for every worktree of the repository, from the top of a worktree", async () => {
+      const dirs: string[] = [];
       const base = io(
         {
           "/wt/repo/abc-1": WORKTREE,
@@ -222,22 +227,59 @@ describe("findHandedPullRequests", () => {
         [task("T1", { worktree: "/wt/repo/abc-1" }), task("T2", { worktree: "/wt/repo/abc-2" })],
         [pr(), pr({ number: 13, headRefName: "feat/abc-2" })],
         PATCHED_REPOS,
-        { ...base, patchedPaths: async (patch) => (reads++, base.patchedPaths(patch)) },
+        { ...base, patchedPaths: async (patch, dir) => (dirs.push(dir), base.patchedPaths(patch, dir)) },
       );
-      expect(reads).toBe(1);
+      expect(dirs).toEqual(["/wt/repo/abc-1"]);
     });
+  });
+});
+
+describe("REAL_HANDED_IO.patchedPaths", () => {
+  it("names every file a patch touches, the old name of a rename included", async () => {
+    const dir = await mkdtemp(join(tmpdir(), "handed-patch-"));
+    try {
+      const git = (...args: string[]) =>
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
+      git("init", "-q");
+      await mkdir(join(dir, "sub"));
+      await writeFile(join(dir, "build.conf"), "a\n");
+      await writeFile(join(dir, "sub", "old.txt"), "b\n");
+      git("add", ".");
+      git("commit", "-qm", "init");
+      await writeFile(join(dir, "build.conf"), "a-local\n");
+      git("mv", "sub/old.txt", "sub/new.txt");
+      await writeFile(join(dir, "local.patch"), git("diff", "-M", "HEAD"));
+
+      const paths = await REAL_HANDED_IO.patchedPaths(join(dir, "local.patch"), dir);
+      expect(paths?.sort()).toEqual(["build.conf", "sub/new.txt", "sub/old.txt"]);
+      expect(await REAL_HANDED_IO.patchedPaths(join(dir, "missing.patch"), dir)).toBeNull();
+    } finally {
+      await rm(dir, { recursive: true, force: true });
+    }
   });
 });
 
 describe("parsePorcelainZ", () => {
   it("reads worktree and index changes, and both paths of a rename", () => {
-    const stdout = [" M Makefile", "M  staged.txt", "MM both.txt", "R  new name.txt", "old name.txt", " D gone.txt", ""].join("\0");
+    const stdout = [
+      " M Makefile",
+      "M  staged.txt",
+      "MM both.txt",
+      "R  new name.txt",
+      "old name.txt",
+      " R moved.txt",
+      "unmoved.txt",
+      " D gone.txt",
+      "",
+    ].join("\0");
     expect(parsePorcelainZ(stdout)).toEqual([
       { path: "Makefile", staged: false },
       { path: "staged.txt", staged: true },
       { path: "both.txt", staged: true },
       { path: "new name.txt", staged: true },
       { path: "old name.txt", staged: true },
+      { path: "moved.txt", staged: false },
+      { path: "unmoved.txt", staged: false },
       { path: "gone.txt", staged: false },
     ]);
   });
@@ -248,9 +290,9 @@ describe("parsePorcelainZ", () => {
 });
 
 describe("parseNumstatZ", () => {
-  it("reads every path a patch touches, binary files and renames included", () => {
-    const stdout = ["9\t0\t.gitattributes", "1\t1\tMakefile", "-\t-\tlogo.png", "0\t0\t", "old.txt", "new.txt", ""].join("\0");
-    expect(parseNumstatZ(stdout)).toEqual([".gitattributes", "Makefile", "logo.png", "old.txt", "new.txt"]);
+  it("reads every path a patch touches, binary files and a line break in a name included", () => {
+    const stdout = ["9\t0\t.gitattributes", "1\t1\tMakefile", "-\t-\tlogo.png", "1\t0\tx\ny.txt", ""].join("\0");
+    expect(parseNumstatZ(stdout)).toEqual([".gitattributes", "Makefile", "logo.png", "x\ny.txt"]);
   });
 });
 

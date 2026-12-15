@@ -12,12 +12,13 @@
 - rebase に要らない変更を足さない
 - PR のタイトルと本文を書き換えない
 - 指示ファイルの「ローカルパッチの変更」は、この環境が worktree に当てたものです。コミットに入れず、消さない。ステージは解いたファイルを `git add <パス>` で名指しする
+- rebase の後でパッチのファイルを直してコミットするときは、`git add <ファイル>` のあと `git apply --cached -R --include=<ファイル> <パッチ>` でパッチの分を index から外し、`git diff --cached` で確かめる。パッチの所在は `{{repositoriesPath}}` のそのリポジトリの `localPatch`
 
 ## 進め方
 
-1. `git status -sb` で、指示ファイルのブランチにいることと、未コミットの変更が「ローカルパッチの変更」に挙がったファイルのステージされていない変更だけであることを確かめる。`git fetch origin <branch>` のあと `git rev-parse origin/<branch>` が指示ファイルの先端 SHA と一致することを確かめる。どれかが違えば人間が触っているので、何もせずに終える
+1. `git status -sb` で、指示ファイルのブランチにいることと、未コミットの変更が「ローカルパッチの変更」に挙がったファイルのステージされていない変更だけであることを確かめる。`git fetch origin <branch>` のあと、`git rev-parse HEAD` と `git rev-parse origin/<branch>` がどちらも指示ファイルの先端 SHA と一致することを確かめる。どれかが違えば人間が触っているので、何もせずに終える
 2. `gh pr view <PRのURL> --json mergeable,baseRefName` で、まだ `CONFLICTING` かと基底ブランチを確かめる。解けていれば何もせずに終える
-3. `git fetch origin <基底ブランチ>` のあと `git rebase --autostash origin/<基底ブランチ>`。ローカルパッチの変更は rebase の間だけ退避され、終わると戻る
+3. `git fetch origin <基底ブランチ>` のあと `git rebase --autostash origin/<基底ブランチ>`。ローカルパッチの変更は rebase の間だけ退避され、終わると戻る。`Please commit your changes or stash them` で始まらなければ、`git ls-files -v | grep '^S'` を見る。ローカルパッチのファイルが skip-worktree なら `git update-index --no-skip-worktree -- <ファイル>` で外してやり直す
 4. コンフリクトしたファイルを開く前に仕分ける
 
    ```bash
@@ -25,7 +26,7 @@
    ```
 
    生成物は中身を読まずに再生成し、採番は採番コマンドに任せ、手で解決するファイルだけを読みます。どちらの変更も捨てません。**終了コード 2 なら、着手せずに下の「進められないとき」へ進む**
-5. rebase が終わったら、`git status --porcelain --untracked-files=no` で、ローカルパッチの変更が始める前と同じファイルにだけ戻っていることを確かめる。`Applying autostash resulted in conflicts` と出ていたら、下の「ローカルパッチが戻らなかったとき」の1と2を済ませてから進む
+5. rebase が終わったら、`git status --porcelain --untracked-files=no` で、ローカルパッチの変更が始める前と同じファイルにだけ、ステージされずに戻っていることを確かめる。`Applying autostash resulted in conflicts` と出ていたら、下の「ローカルパッチが戻らなかったとき」の1と2を済ませてから進む
 6. リポジトリの検証コマンドが通ることを確かめる。コマンドは `{{repositoriesPath}}` のそのリポジトリの `setupPrompt` にある
 7. force push は、それ単体で1つのコマンドとして叩く。`cd`・`&&`・パイプ・`$( )` を付けると拒否される
 
@@ -43,10 +44,10 @@
 
 基底ブランチがローカルパッチと同じ行を変えていると、退避した変更が戻らずにファイルが衝突のまま残ります。パッチを直すのは人間です。衝突を解かないでください。
 
-1. 衝突したファイルを `git checkout HEAD -- <ファイル>` でコミットの内容に戻す。退避した変更は stash に残っている
+1. 衝突したファイルを `git checkout HEAD -- <ファイル>` でコミットの内容に戻し、`git reset -q` でステージを空にする。衝突しなかったパッチのファイルは、ステージされたまま残っているため。退避した変更は stash に残っている
 2. `git stash list --format='%H %P %gs'` から、2列目が force push 前の先端 SHA で末尾が `autostash` の行を探し、1列目の SHA を控える。stash の一覧はほかの worktree と共有なので、番号で指さない
-3. push と CI まで済ませてから、イシューにコメントする。戻らなかったファイル、控えた stash の SHA、worktree の絶対パス、`git stash apply <SHA>` で戻して衝突を解けることを書く
-4. Discord へ一報を入れる。イシューの識別子と件名、ローカルパッチを直してほしいこと、イシューのリンクを書く
+3. 先へ進む前に、イシューにコメントする。戻らなかったファイル、控えた stash の SHA、worktree の絶対パス、`git stash apply <SHA>` で戻して衝突を解けることを書く。このあと進められなくなっても、退避の在りかが残るように
+4. 作業を終えたら Discord へ一報を入れる。イシューの識別子と件名、ローカルパッチを直してほしいこと、イシューのリンクを書く。「進められないとき」で終えたなら、その一報にこのことも書く
 
 ## 進められないとき
 

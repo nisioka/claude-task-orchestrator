@@ -72,11 +72,11 @@ export interface HandedIO {
   inspectGitLocation(dir: string): Promise<GitLocation | null>;
   remoteRepository(dir: string): Promise<string | null>;
   uncommittedChanges(dir: string): Promise<UncommittedChange[]>;
-  /** The files a patch touches, or `null` when it cannot be read. */
-  patchedPaths(patch: string): Promise<string[] | null>;
+  /** The files a patch touches, read from the top of `dir`, or `null` when it cannot be read. */
+  patchedPaths(patch: string, dir: string): Promise<string[] | null>;
 }
 
-/** Parse `git status --porcelain=v1 -z`. A rename names both of its paths. */
+/** Parse `git status --porcelain=v1 -z`. A rename names both of its paths, in either column. */
 export function parsePorcelainZ(stdout: string): UncommittedChange[] {
   const fields = stdout.split("\0");
   const changes: UncommittedChange[] = [];
@@ -85,22 +85,17 @@ export function parsePorcelainZ(stdout: string): UncommittedChange[] {
     if (entry.length < 4) continue;
     const staged = entry[0] !== " " && entry[0] !== "?";
     changes.push({ path: entry.slice(3), staged });
-    if (entry[0] === "R" || entry[0] === "C") changes.push({ path: fields[++i], staged });
+    if (/[RC]/.test(entry.slice(0, 2))) changes.push({ path: fields[++i], staged });
   }
   return changes;
 }
 
-/** Parse `git apply --numstat -z`. A rename names both of its paths. */
+/** Parse `git apply --numstat -z`: one path per file, the new one for a rename. */
 export function parseNumstatZ(stdout: string): string[] {
-  const fields = stdout.split("\0");
-  const paths: string[] = [];
-  for (let i = 0; i < fields.length; i++) {
-    const match = /^[-\d]+\t[-\d]+\t(.*)$/.exec(fields[i]);
-    if (!match) continue;
-    if (match[1] !== "") paths.push(match[1]);
-    else paths.push(fields[++i], fields[++i]);
-  }
-  return paths;
+  return stdout.split("\0").flatMap((field) => {
+    const match = /^[-\d]+\t[-\d]+\t([\s\S]+)$/.exec(field);
+    return match ? [match[1]] : [];
+  });
 }
 
 export const REAL_HANDED_IO: HandedIO = {
@@ -118,10 +113,14 @@ export const REAL_HANDED_IO: HandedIO = {
     const { stdout } = await execFileAsync("git", ["-C", dir, "status", "--porcelain=v1", "-z", "--untracked-files=no"]);
     return parsePorcelainZ(stdout);
   },
-  async patchedPaths(patch) {
+  async patchedPaths(patch, dir) {
+    // From a subdirectory, git apply leaves out the paths outside it. Read in
+    // reverse too: numstat names only the new path of a rename.
     try {
-      const { stdout } = await execFileAsync("git", ["apply", "--numstat", "-z", expandHome(patch)]);
-      return parseNumstatZ(stdout);
+      const read = (reverse: boolean) =>
+        execFileAsync("git", ["apply", ...(reverse ? ["-R"] : []), "--numstat", "-z", expandHome(patch)], { cwd: dir });
+      const [forward, backward] = await Promise.all([read(false), read(true)]);
+      return [...new Set([...parseNumstatZ(forward.stdout), ...parseNumstatZ(backward.stdout)])];
     } catch {
       return null;
     }
@@ -158,10 +157,10 @@ export async function findHandedPullRequests(
   io: HandedIO = REAL_HANDED_IO,
 ): Promise<HandedPullRequest[]> {
   const patchedPathsCache = new Map<string, Promise<string[] | null>>();
-  const patchedPathsOf = (patch: string): Promise<string[] | null> => {
+  const patchedPathsOf = (patch: string, dir: string): Promise<string[] | null> => {
     let paths = patchedPathsCache.get(patch);
     if (paths === undefined) {
-      paths = io.patchedPaths(patch);
+      paths = io.patchedPaths(patch, dir);
       patchedPathsCache.set(patch, paths);
     }
     return paths;
@@ -185,7 +184,7 @@ export async function findHandedPullRequests(
         repositories.find((repo) => repo.label === keyLabel);
       const changes = await io.uncommittedChanges(git.toplevel);
       const patch = registered?.localPatch;
-      const patched = patch === undefined ? [] : await patchedPathsOf(patch);
+      const patched = patch === undefined ? [] : await patchedPathsOf(patch, git.toplevel);
       // A staged change is something a person did: the patch is applied to the worktree only.
       const isLocal = (change: UncommittedChange) => !change.staged && (patched ?? []).includes(change.path);
       for (const pullRequest of pullRequests) {
