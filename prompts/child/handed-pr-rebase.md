@@ -18,7 +18,7 @@
 
 1. `git status -sb` で、指示ファイルのブランチにいることと、未コミットの変更が「ローカルパッチの変更」に挙がったファイルのステージされていない変更だけであることを確かめる。`git fetch origin <branch>` のあと、`git rev-parse HEAD` と `git rev-parse origin/<branch>` がどちらも指示ファイルの先端 SHA と一致することを確かめる。どれかが違えば人間が触っているので、何もせずに終える
 2. `gh pr view <PRのURL> --json mergeable,baseRefName` で、まだ `CONFLICTING` かと基底ブランチを確かめる。解けていれば何もせずに終える
-3. `git fetch origin <基底ブランチ>` のあと `git rebase --autostash origin/<基底ブランチ>`。ローカルパッチの変更は rebase の間だけ退避され、終わると戻る。`Please commit your changes or stash them` で始まらなければ、`git ls-files -v | grep '^S'` を見る。ローカルパッチのファイルが skip-worktree なら `git update-index --no-skip-worktree -- <ファイル>` で外してやり直す
+3. `git fetch origin <基底ブランチ>` のあと `git rebase --autostash origin/<基底ブランチ>`。ローカルパッチの変更は rebase の間だけ退避され、終わると戻る。`Please commit your changes or stash them` で始まらなければ、`git ls-files -v | grep '^S'` を見る。ローカルパッチのファイルが skip-worktree なら `git update-index --no-skip-worktree -- <ファイル>` で外し、rebase せずに終える。隠れていた変更は指示ファイルの判定に入っていないので、次の巡回で判定し直させる
 4. コンフリクトしたファイルを開く前に仕分ける
 
    ```bash
@@ -26,7 +26,7 @@
    ```
 
    生成物は中身を読まずに再生成し、採番は採番コマンドに任せ、手で解決するファイルだけを読みます。どちらの変更も捨てません。**終了コード 2 なら、着手せずに下の「進められないとき」へ進む**
-5. rebase が終わったら、`git status --porcelain --untracked-files=no` で、ローカルパッチの変更が始める前と同じファイルにだけ、ステージされずに戻っていることを確かめる。`Applying autostash resulted in conflicts` と出ていたら、下の「ローカルパッチが戻らなかったとき」の1と2を済ませてから進む
+5. rebase が終わったら、`git status --porcelain --untracked-files=no` で、ローカルパッチの変更が始める前と同じファイルにだけ、ステージされずに戻っていることを確かめる。`Applying autostash resulted in conflicts` と出ていたら、下の「ローカルパッチが戻らなかったとき」の1から3を済ませてから進む
 6. リポジトリの検証コマンドが通ることを確かめる。コマンドは `{{repositoriesPath}}` のそのリポジトリの `setupPrompt` にある
 7. force push は、それ単体で1つのコマンドとして叩く。`cd`・`&&`・パイプ・`$( )` を付けると拒否される
 
