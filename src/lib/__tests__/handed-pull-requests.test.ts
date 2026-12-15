@@ -4,8 +4,11 @@ import {
   findHandedPullRequests,
   mentionsCommit,
   renderRebaseCandidates,
+  parseNumstatZ,
+  parsePorcelainZ,
   type HandedIO,
   type HandedPullRequest,
+  type UncommittedChange,
 } from "../handed-pull-requests.js";
 import type { GitLocation } from "../container-sweep.js";
 import type { OpenPullRequest } from "../open-pull-requests.js";
@@ -52,12 +55,16 @@ const REPOS: RepositoryMapping[] = [
   { label: "other", path: "/src/other", baseBranch: "main" },
 ];
 
-function io(locations: Record<string, GitLocation & { remote?: string; dirty?: boolean }>): HandedIO {
+function io(
+  locations: Record<string, GitLocation & { remote?: string; changes?: UncommittedChange[] }>,
+  patches: Record<string, string[]> = {},
+): HandedIO {
   return {
     inspectGitLocation: async (dir) => locations[dir] ?? null,
     remoteRepository: async (dir) =>
       Object.values(locations).find((l) => l.toplevel === dir)?.remote ?? null,
-    isDirty: async (dir) => Object.values(locations).find((l) => l.toplevel === dir)?.dirty ?? false,
+    uncommittedChanges: async (dir) => Object.values(locations).find((l) => l.toplevel === dir)?.changes ?? [],
+    patchedPaths: async (patch) => patches[patch] ?? null,
   };
 }
 
@@ -84,6 +91,7 @@ describe("findHandedPullRequests", () => {
         worktree: "/wt/repo/abc-1",
         branch: "feat/abc-1-thing",
         dirty: false,
+        localChanges: [],
         pullRequest: pr(),
       },
     ]);
@@ -150,6 +158,100 @@ describe("findHandedPullRequests", () => {
     );
     expect(found[0].repositoryLabel).toBeNull();
   });
+
+  describe("with a local patch", () => {
+    const PATCHED_REPOS: RepositoryMapping[] = [{ ...REPOS[0], localPatch: "/patches/local.patch" }];
+    const PATCHES = { "/patches/local.patch": ["build.conf", "Makefile", "docs/new-file.md"] };
+
+    async function linked(changes: UncommittedChange[], repos = PATCHED_REPOS, patches: Record<string, string[]> = PATCHES) {
+      const found = await findHandedPullRequests(
+        [task("T1", { worktree: "/wt/repo/abc-1" })],
+        [pr()],
+        repos,
+        io({ "/wt/repo/abc-1": { ...WORKTREE, changes } }, patches),
+      );
+      return found[0];
+    }
+
+    it("does not count the patch's changes as someone working there", async () => {
+      const found = await linked([
+        { path: "Makefile", staged: false },
+        { path: "build.conf", staged: false },
+      ]);
+      expect(found.dirty).toBe(false);
+      expect(found.localChanges).toEqual(["Makefile", "build.conf"]);
+    });
+
+    it("counts a change to any other file", async () => {
+      const found = await linked([
+        { path: "Makefile", staged: false },
+        { path: "src/main.kt", staged: false },
+      ]);
+      expect(found.dirty).toBe(true);
+      expect(found.localChanges).toEqual(["Makefile"]);
+    });
+
+    it("counts a staged change to a patched file: the patch is never staged", async () => {
+      const found = await linked([{ path: "Makefile", staged: true }]);
+      expect(found.dirty).toBe(true);
+      expect(found.localChanges).toEqual([]);
+    });
+
+    it("counts every change when the repository has no local patch", async () => {
+      const found = await linked([{ path: "Makefile", staged: false }], REPOS);
+      expect(found.dirty).toBe(true);
+      expect(found.unreadableLocalPatch).toBeUndefined();
+    });
+
+    it("counts every change, and says why, when the patch cannot be read", async () => {
+      const found = await linked([{ path: "Makefile", staged: false }], PATCHED_REPOS, {});
+      expect(found.dirty).toBe(true);
+      expect(found.unreadableLocalPatch).toBe("/patches/local.patch");
+    });
+
+    it("reads the patch once for every worktree of the repository", async () => {
+      let reads = 0;
+      const base = io(
+        {
+          "/wt/repo/abc-1": WORKTREE,
+          "/wt/repo/abc-2": { ...WORKTREE, toplevel: "/wt/repo/abc-2", branch: "feat/abc-2" },
+        },
+        PATCHES,
+      );
+      await findHandedPullRequests(
+        [task("T1", { worktree: "/wt/repo/abc-1" }), task("T2", { worktree: "/wt/repo/abc-2" })],
+        [pr(), pr({ number: 13, headRefName: "feat/abc-2" })],
+        PATCHED_REPOS,
+        { ...base, patchedPaths: async (patch) => (reads++, base.patchedPaths(patch)) },
+      );
+      expect(reads).toBe(1);
+    });
+  });
+});
+
+describe("parsePorcelainZ", () => {
+  it("reads worktree and index changes, and both paths of a rename", () => {
+    const stdout = [" M Makefile", "M  staged.txt", "MM both.txt", "R  new name.txt", "old name.txt", " D gone.txt", ""].join("\0");
+    expect(parsePorcelainZ(stdout)).toEqual([
+      { path: "Makefile", staged: false },
+      { path: "staged.txt", staged: true },
+      { path: "both.txt", staged: true },
+      { path: "new name.txt", staged: true },
+      { path: "old name.txt", staged: true },
+      { path: "gone.txt", staged: false },
+    ]);
+  });
+
+  it("reads nothing from a clean worktree", () => {
+    expect(parsePorcelainZ("")).toEqual([]);
+  });
+});
+
+describe("parseNumstatZ", () => {
+  it("reads every path a patch touches, binary files and renames included", () => {
+    const stdout = ["9\t0\t.gitattributes", "1\t1\tMakefile", "-\t-\tlogo.png", "0\t0\t", "old.txt", "new.txt", ""].join("\0");
+    expect(parseNumstatZ(stdout)).toEqual([".gitattributes", "Makefile", "logo.png", "old.txt", "new.txt"]);
+  });
 });
 
 function handed(overrides: Partial<HandedPullRequest> = {}): HandedPullRequest {
@@ -159,6 +261,7 @@ function handed(overrides: Partial<HandedPullRequest> = {}): HandedPullRequest {
     worktree: "/wt/repo/abc-1",
     branch: "feat/abc-1-thing",
     dirty: false,
+    localChanges: [],
     pullRequest: pr(),
     ...overrides,
   };
@@ -199,6 +302,17 @@ describe("classifyRebase", () => {
     expect(classify(handed({ dirty: true }))).toEqual({ kind: "dirty" });
   });
 
+  it("rebases a worktree whose only uncommitted changes are the local patch's", () => {
+    expect(classify(handed({ localChanges: ["Makefile"] }))).toEqual({ kind: "rebase" });
+  });
+
+  it("names the local patch it could not read", () => {
+    expect(classify(handed({ dirty: true, unreadableLocalPatch: "/patches/local.patch" }))).toEqual({
+      kind: "dirty",
+      unreadableLocalPatch: "/patches/local.patch",
+    });
+  });
+
   it("does not rebase in a repository the config does not know", () => {
     expect(classify(handed({ repositoryLabel: null }))).toEqual({ kind: "unregistered" });
   });
@@ -233,6 +347,23 @@ describe("renderRebaseCandidates", () => {
     expect(lines).toContain(`    force push 前の先端: ${HEAD}`);
     expect(lines).toContain("    PR: https://github.com/Owner/Repo/pull/12");
     expect(lines).toContain("    worktree: /wt/repo/abc-1");
+    expect(lines.some((line) => line.includes("ローカルパッチ"))).toBe(false);
+  });
+
+  it("names the local patch's changes the rebase must carry over", () => {
+    const lines = renderRebaseCandidates(
+      [{ ...handed({ localChanges: ["Makefile", "build.conf"] }), verdict: { kind: "rebase" } }],
+      upkeepAgentName,
+    );
+    expect(lines).toContain("    ローカルパッチの変更: Makefile build.conf");
+  });
+
+  it("says why a worktree counts as in use when the local patch cannot be read", () => {
+    const lines = renderRebaseCandidates(
+      [{ ...handed({ dirty: true }), verdict: { kind: "dirty", unreadableLocalPatch: "/patches/local.patch" } }],
+      upkeepAgentName,
+    );
+    expect(lines.some((line) => line.includes("localPatch を読めず") && line.endsWith("/patches/local.patch"))).toBe(true);
   });
 
   it("does not offer a child name for one that is not to be rebased", () => {

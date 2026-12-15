@@ -24,9 +24,10 @@ export interface RepositoryMapping {
   /** Branch name prefix; the Linear issue identifier is appended. */
   branchPrefix?: string;
   /**
-   * A local-only patch this repository applies to its worktrees. The tracked
-   * files it touches are made unstageable right after setup, so they cannot
-   * reach a PR. The paths are derived from the patch at run time.
+   * A local-only patch the setup command applies to this repository's
+   * worktrees. Its unstaged changes are the environment's, not anyone's work:
+   * they do not keep a held pull request from being rebased, and the rebase
+   * carries them over. The paths are derived from the patch at run time.
    */
   localPatch?: string;
   /** Overrides the implementation model for this repository. */

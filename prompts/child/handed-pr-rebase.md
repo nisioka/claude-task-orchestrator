@@ -11,12 +11,13 @@
 - **イシューの担当者とステータスを動かさない**
 - rebase に要らない変更を足さない
 - PR のタイトルと本文を書き換えない
+- 指示ファイルの「ローカルパッチの変更」は、この環境が worktree に当てたものです。コミットに入れず、消さない。ステージは解いたファイルを `git add <パス>` で名指しする
 
 ## 進め方
 
-1. `git status -sb` で、指示ファイルのブランチにいて未コミットの変更が無いことを確かめる。`git fetch origin <branch>` のあと `git rev-parse origin/<branch>` が指示ファイルの先端 SHA と一致することを確かめる。どちらかが違えば人間が触っているので、何もせずに終える
+1. `git status -sb` で、指示ファイルのブランチにいることと、未コミットの変更が「ローカルパッチの変更」に挙がったファイルのステージされていない変更だけであることを確かめる。`git fetch origin <branch>` のあと `git rev-parse origin/<branch>` が指示ファイルの先端 SHA と一致することを確かめる。どれかが違えば人間が触っているので、何もせずに終える
 2. `gh pr view <PRのURL> --json mergeable,baseRefName` で、まだ `CONFLICTING` かと基底ブランチを確かめる。解けていれば何もせずに終える
-3. `git fetch origin <基底ブランチ>` のあと `git rebase origin/<基底ブランチ>`
+3. `git fetch origin <基底ブランチ>` のあと `git rebase --autostash origin/<基底ブランチ>`。ローカルパッチの変更は rebase の間だけ退避され、終わると戻る
 4. コンフリクトしたファイルを開く前に仕分ける
 
    ```bash
@@ -24,18 +25,28 @@
    ```
 
    生成物は中身を読まずに再生成し、採番は採番コマンドに任せ、手で解決するファイルだけを読みます。どちらの変更も捨てません。**終了コード 2 なら、着手せずに下の「進められないとき」へ進む**
-5. リポジトリの検証コマンドが通ることを確かめる。コマンドは `{{repositoriesPath}}` のそのリポジトリの `setupPrompt` にある
-6. force push は、それ単体で1つのコマンドとして叩く。`cd`・`&&`・パイプ・`$( )` を付けると拒否される
+5. rebase が終わったら、`git status --porcelain --untracked-files=no` で、ローカルパッチの変更が始める前と同じファイルにだけ戻っていることを確かめる。`Applying autostash resulted in conflicts` と出ていたら、下の「ローカルパッチが戻らなかったとき」の1と2を済ませてから進む
+6. リポジトリの検証コマンドが通ることを確かめる。コマンドは `{{repositoriesPath}}` のそのリポジトリの `setupPrompt` にある
+7. force push は、それ単体で1つのコマンドとして叩く。`cd`・`&&`・パイプ・`$( )` を付けると拒否される
 
    ```bash
    git push --force-with-lease=<branch>:<force push 前の先端 SHA> origin <branch>
    ```
 
-7. push 後の CI を `{{promptDir}}/child/ci-wait.md` のとおりに最後まで待つ。rebase で赤くなったなら直して push する。PR 本文に想定どおりと書かれている赤はそのままにする
+8. push 後の CI を `{{promptDir}}/child/ci-wait.md` のとおりに最後まで待つ。rebase で赤くなったなら直して push する。PR 本文に想定どおりと書かれている赤はそのままにする
 
 ## 直せたとき
 
 **イシューにコメントせず、Discord にも送らないでください。** 終了の報告に、何が衝突してどう解いたかを1〜2文で書くだけです。
+
+## ローカルパッチが戻らなかったとき
+
+基底ブランチがローカルパッチと同じ行を変えていると、退避した変更が戻らずにファイルが衝突のまま残ります。パッチを直すのは人間です。衝突を解かないでください。
+
+1. 衝突したファイルを `git checkout HEAD -- <ファイル>` でコミットの内容に戻す。退避した変更は stash に残っている
+2. `git stash list --format='%H %P %gs'` から、2列目が force push 前の先端 SHA で末尾が `autostash` の行を探し、1列目の SHA を控える。stash の一覧はほかの worktree と共有なので、番号で指さない
+3. push と CI まで済ませてから、イシューにコメントする。戻らなかったファイル、控えた stash の SHA、worktree の絶対パス、`git stash apply <SHA>` で戻して衝突を解けることを書く
+4. Discord へ一報を入れる。イシューの識別子と件名、ローカルパッチを直してほしいこと、イシューのリンクを書く
 
 ## 進められないとき
 

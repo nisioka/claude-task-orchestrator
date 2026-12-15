@@ -43,7 +43,7 @@ mkdir -p ~/.config/ai-orchestrator
 |-----------|------|
 | `setupCommand` | worktree 作成を含む環境構築コマンド（`app-fe-gw <branch>` 等） |
 | `branchPrefix` | ブランチ名の接頭辞 |
-| `localPatch` | ローカル専用パッチの所在。適用ファイルは worktree 構築直後にステージング不能にされる |
+| `localPatch` | `setupCommand` が worktree に当てるローカル専用パッチの所在。パッチが変更したファイルのステージされていない変更は、人間の手番の PR の rebase を見送る理由にしない。子は `--autostash` で持ち越す |
 | `model` | このリポジトリでの実装モデル指定。実装の子の `--model` をこれに替える。機械的な作業の子（`ORCHESTRATOR_MECHANICAL_MODEL`）には当てない |
 | `group` | このリポジトリが属するタスクのグループ（`work` / `private`）。オーケストレータをグループごとに分けるときに使う（[multiple-accounts.md](multiple-accounts.md)） |
 | `rebase` | rebase 時に「読まずにコマンドで解決する」パスとコマンド（下記） |
