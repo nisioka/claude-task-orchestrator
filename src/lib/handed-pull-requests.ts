@@ -3,6 +3,7 @@ import { resolve } from "node:path";
 import { promisify } from "node:util";
 import { inspectGitLocation, normalizeWorktreePath, type GitLocation } from "./container-sweep.js";
 import type { OpenPullRequest } from "./open-pull-requests.js";
+import { expandHome } from "./orchestrator-config.js";
 import { gitHubRepositoryOf } from "./patrol-gate.js";
 import type { RepositoryMapping } from "./repositories.js";
 import { readHeader } from "./tasks/header.js";
@@ -34,15 +35,23 @@ export interface HandedPullRequest {
   repositoryLabel: string | null;
   worktree: string;
   branch: string;
-  /** The worktree has uncommitted changes to tracked files. */
+  /** The worktree has uncommitted changes to tracked files beyond the repository's local patch. */
   dirty: boolean;
+  /**
+   * Tracked files whose uncommitted changes are only the repository's local
+   * patch: the environment's, put there when the worktree was set up, not
+   * anyone's work. A rebase carries them over.
+   */
+  localChanges: string[];
+  /** The repository's local patch, when it is set but could not be read: every change then counts as dirty. */
+  unreadableLocalPatch?: string;
   pullRequest: OpenPullRequest;
 }
 
 export type RebaseVerdict =
   | { kind: "rebase" }
   | { kind: "child-running"; agent: string }
-  | { kind: "dirty" }
+  | { kind: "dirty"; unreadableLocalPatch?: string }
   | { kind: "unregistered" }
   | { kind: "handed-back" }
   | { kind: "too-soon"; until: Date };
@@ -51,11 +60,42 @@ export interface RebaseCandidate extends HandedPullRequest {
   verdict: RebaseVerdict;
 }
 
+/** A tracked file with uncommitted changes. */
+export interface UncommittedChange {
+  path: string;
+  /** Some of the change is in the index. */
+  staged: boolean;
+}
+
 /** Injectable IO, so the linking is testable without the machine. */
 export interface HandedIO {
   inspectGitLocation(dir: string): Promise<GitLocation | null>;
   remoteRepository(dir: string): Promise<string | null>;
-  isDirty(dir: string): Promise<boolean>;
+  uncommittedChanges(dir: string): Promise<UncommittedChange[]>;
+  /** The files a patch touches, read from the top of `dir`, or `null` when it cannot be read. */
+  patchedPaths(patch: string, dir: string): Promise<string[] | null>;
+}
+
+/** Parse `git status --porcelain=v1 -z`. A rename names both of its paths, in either column. */
+export function parsePorcelainZ(stdout: string): UncommittedChange[] {
+  const fields = stdout.split("\0");
+  const changes: UncommittedChange[] = [];
+  for (let i = 0; i < fields.length; i++) {
+    const entry = fields[i];
+    if (entry.length < 4) continue;
+    const staged = entry[0] !== " " && entry[0] !== "?";
+    changes.push({ path: entry.slice(3), staged });
+    if (/[RC]/.test(entry.slice(0, 2))) changes.push({ path: fields[++i], staged });
+  }
+  return changes;
+}
+
+/** Parse `git apply --numstat -z`: one path per file, the new one for a rename. */
+export function parseNumstatZ(stdout: string): string[] {
+  return stdout.split("\0").flatMap((field) => {
+    const match = /^[-\d]+\t[-\d]+\t([\s\S]+)$/.exec(field);
+    return match ? [match[1]] : [];
+  });
 }
 
 export const REAL_HANDED_IO: HandedIO = {
@@ -68,11 +108,22 @@ export const REAL_HANDED_IO: HandedIO = {
       return null;
     }
   },
-  async isDirty(dir) {
-    // Untracked files do not stand in a rebase's way; edits to tracked ones do,
-    // and they mean someone is working there.
-    const { stdout } = await execFileAsync("git", ["-C", dir, "status", "--porcelain", "--untracked-files=no"]);
-    return stdout.trim() !== "";
+  async uncommittedChanges(dir) {
+    // Untracked files do not stand in a rebase's way; edits to tracked ones do.
+    const { stdout } = await execFileAsync("git", ["-C", dir, "status", "--porcelain=v1", "-z", "--untracked-files=no"]);
+    return parsePorcelainZ(stdout);
+  },
+  async patchedPaths(patch, dir) {
+    // From a subdirectory, git apply leaves out the paths outside it. Read in
+    // reverse too: numstat names only the new path of a rename.
+    try {
+      const read = (reverse: boolean) =>
+        execFileAsync("git", ["apply", ...(reverse ? ["-R"] : []), "--numstat", "-z", expandHome(patch)], { cwd: dir });
+      const [forward, backward] = await Promise.all([read(false), read(true)]);
+      return [...new Set([...parseNumstatZ(forward.stdout), ...parseNumstatZ(backward.stdout)])];
+    } catch {
+      return null;
+    }
   },
 };
 
@@ -95,6 +146,9 @@ function samePath(a: string, b: string): boolean {
  *
  * A worktree that is gone, or sits on a detached head, links to nothing: there
  * is no branch to name a pull request by, and no place to rebase it in.
+ *
+ * The paths of a repository's local patch are derived from the patch on every
+ * run, so they follow it when it is regenerated.
  */
 export async function findHandedPullRequests(
   tasks: readonly Task[],
@@ -102,6 +156,18 @@ export async function findHandedPullRequests(
   repositories: readonly RepositoryMapping[],
   io: HandedIO = REAL_HANDED_IO,
 ): Promise<HandedPullRequest[]> {
+  const patchedPathsCache = new Map<string, Promise<string[] | null>>();
+  const patchedPathsOf = (patch: string, dir: string): Promise<string[] | null> => {
+    // A relative patch is a different file in each worktree.
+    const file = resolve(dir, expandHome(patch));
+    let paths = patchedPathsCache.get(file);
+    if (paths === undefined) {
+      paths = io.patchedPaths(patch, dir);
+      patchedPathsCache.set(file, paths);
+    }
+    return paths;
+  };
+
   const found: HandedPullRequest[] = [];
   for (const task of tasks) {
     for (const { path, keyLabel } of worktreesOf(task)) {
@@ -118,14 +184,20 @@ export async function findHandedPullRequests(
       const registered =
         repositories.find((repo) => samePath(repo.path, git.mainCheckout)) ??
         repositories.find((repo) => repo.label === keyLabel);
-      const dirty = await io.isDirty(git.toplevel);
+      const changes = await io.uncommittedChanges(git.toplevel);
+      const patch = registered?.localPatch;
+      const patched = patch === undefined ? [] : await patchedPathsOf(patch, git.toplevel);
+      // A staged change is something a person did: the patch is applied to the worktree only.
+      const isLocal = (change: UncommittedChange) => !change.staged && (patched ?? []).includes(change.path);
       for (const pullRequest of pullRequests) {
         found.push({
           task: { id: task.id, title: task.title, url: task.url },
           repositoryLabel: registered?.label ?? null,
           worktree: git.toplevel,
           branch: git.branch,
-          dirty,
+          dirty: changes.some((change) => !isLocal(change)),
+          localChanges: [...new Set(changes.filter(isLocal).map((change) => change.path))],
+          ...(patch !== undefined && patched === null ? { unreadableLocalPatch: patch } : {}),
           pullRequest,
         });
       }
@@ -170,7 +242,11 @@ export function classifyRebase(input: ClassifyInput): RebaseVerdict {
   // one the human has taken over, and its worktree is theirs.
   const agent = input.runningChildren.get(handed.task.id);
   if (agent !== undefined) return { kind: "child-running", agent };
-  if (handed.dirty) return { kind: "dirty" };
+  if (handed.dirty) {
+    return handed.unreadableLocalPatch === undefined
+      ? { kind: "dirty" }
+      : { kind: "dirty", unreadableLocalPatch: handed.unreadableLocalPatch };
+  }
   // Rebase rules are per repository; without an entry the triage would treat
   // everything but lock files as hand-resolved, which is not what a registered
   // repository with generated files expects.
@@ -196,7 +272,9 @@ function verdictLine(verdict: RebaseVerdict): string {
     case "child-running":
       return `見送り: 子が動いている (${verdict.agent})`;
     case "dirty":
-      return "見送り: worktree に未コミットの変更がある。人間が使っている可能性がある";
+      return verdict.unreadableLocalPatch === undefined
+        ? "見送り: worktree に未コミットの変更がある。人間が使っている可能性がある"
+        : `見送り: worktree に未コミットの変更がある。localPatch を読めず、パッチが当てた変更と見分けられない: ${verdict.unreadableLocalPatch}`;
     case "unregistered":
       return "見送り: リポジトリが設定に無い。rebase の仕分けのルールを引けない";
     case "handed-back":
@@ -229,6 +307,7 @@ export function renderRebaseCandidates(
         `    子の名前: ${childName(c.task.id, c.repositoryLabel)}`,
         `    force push 前の先端: ${c.pullRequest.headRefOid}`,
       );
+      if (c.localChanges.length > 0) lines.push(`    ローカルパッチの変更: ${c.localChanges.join(" ")}`);
     }
     return lines;
   });

@@ -726,9 +726,9 @@ git push --force-with-lease=<branch>:<旧先端SHA> origin <branch>
 cd {{repoDir}} && npx tsx {{coreDir}}/src/cli/handed-pr-rebase.ts
 ```
 
-前回の force push からの間隔の下限、子の稼働、worktree の未コミットの変更、人間へ渡し済みの先端は、このコマンドが判定しています。終了コード 1 のときは、その巡回では立てません。
+前回の force push からの間隔の下限、子の稼働、worktree の未コミットの変更、人間へ渡し済みの先端は、このコマンドが判定しています。リポジトリ設定の `localPatch` が当てた変更は、未コミットの変更に数えません。終了コード 1 のときは、その巡回では立てません。
 
-指示ファイルには `prompts/child/handed-pr-rebase.md` を参照させ、出力のPR・worktree・ブランチ・リポジトリラベル・force push 前の先端をそのまま書いてください。起動するモデルは、自分の PR の rebase と同じく予測で決めます（§6「rebase は読む前に仕分ける」）。インフラのリポジトリなら `prompts/child/infra-common.md` も併せて参照させます。
+指示ファイルには `prompts/child/handed-pr-rebase.md` を参照させ、出力のPR・worktree・ブランチ・リポジトリラベル・force push 前の先端・ローカルパッチの変更をそのまま書いてください。起動するモデルは、自分の PR の rebase と同じく予測で決めます（§6「rebase は読む前に仕分ける」）。インフラのリポジトリなら `prompts/child/infra-common.md` も併せて参照させます。
 
 ---
 
@@ -967,22 +967,13 @@ Terraform リポジトリにテストはありません。**検証は `terraform
 - 差分に秘密情報らしき文字列が無いか（`xox` で始まるトークン、`AKIA` で始まるキー、秘密鍵ブロック）
 - 差分が異常に大きくないか。大きいときは止まって人間に確認してください。「大きい」の基準は決めていません。あなたが見て「これは意図した変更ではなさそうだ」と思ったら止まってください
 
-### ローカルパッチの混入防止（唯一の機械的手段）
+### ローカルパッチの混入防止
 
-リポジトリ設定に `localPatch` があるとき、**worktree を構築した直後に**、そのパッチが変更する追跡済みファイルをステージング不能にしてください。
+リポジトリ設定の `localPatch` は、`setupCommand` が worktree に当てるローカル専用のパッチの所在です。パッチの変更はコミットに入れません。子は、ステージを変更したパスの名指しに限り、パッチのファイルを作業でも変えたときはパッチの分を index から外します。手順は `prompts/child/common.md` にあります。
 
-```bash
-# 対象パスをパッチから実行時に導出する
-git -C <worktree> apply --numstat <パッチ>
-# 追跡済みの対象ファイルをステージング不能にする
-git -C <worktree> update-index --skip-worktree -- <導出したファイル...>
-```
+**パッチが変更する追跡済みファイルを skip-worktree にしないでください。** 基底ブランチがそのファイルを変えると、重ならない行でも rebase が始まらなくなります。`git rebase --autostash` も skip-worktree のファイルは退避しません。以前の手順で skip-worktree にした worktree を使うときは、`git -C <worktree> update-index --no-skip-worktree -- <パッチのファイル>` で外してください。
 
-**対象パスを固定リストで持たないでください。** 毎回パッチから導出すれば、パッチが再生成されても自動的に追従します。
-
-こうしておくと `git add -A` も `git commit -a` も skip-worktree を尊重するので、あなたは物理的にステージできません。index は worktree 単位なので、人間のメインチェックアウトには影響しません。
-
-これが唯一の機械的な防御である理由は、実装コストがコマンド1回で、既知の具体的な事故を確実に防ぐからです。
+人間の手番の PR の rebase では、パッチが変更したファイルのステージされていない変更を、人間の作業として数えません。対象のパスは毎回パッチから導出するので、パッチが作り直されても追従します。子は `--autostash` でその変更を持ち越します。
 
 ---
 
