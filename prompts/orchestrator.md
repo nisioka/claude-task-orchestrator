@@ -969,7 +969,7 @@ Terraform リポジトリにテストはありません。**検証は `terraform
 
 ### ローカルパッチの混入防止
 
-リポジトリ設定の `localPatch` は、`setupCommand` が worktree に当てるローカル専用のパッチの所在です。パッチの変更はコミットに入れません。子は、ステージを変更したパスの名指しに限り、パッチのファイルを作業でも変えたときはパッチの分を index から外します。手順は子の指示ファイルにあります。
+リポジトリ設定の `localPatch` は、`setupCommand` が worktree に当てるローカル専用のパッチの所在です。パッチの変更はコミットに入れません。子は、ステージを変更したパスの名指しに限り、パッチのファイルを作業でも変えたときはパッチの分を index から外します。手順は `prompts/child/common.md` にあります。
 
 **パッチが変更する追跡済みファイルを skip-worktree にしないでください。** 基底ブランチがそのファイルを変えると、重ならない行でも rebase が始まらなくなります。`git rebase --autostash` も skip-worktree のファイルは退避しません。以前の手順で skip-worktree にした worktree を使うときは、`git -C <worktree> update-index --no-skip-worktree -- <パッチのファイル>` で外してください。
 

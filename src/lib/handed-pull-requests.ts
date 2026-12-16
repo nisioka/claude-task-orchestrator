@@ -158,10 +158,12 @@ export async function findHandedPullRequests(
 ): Promise<HandedPullRequest[]> {
   const patchedPathsCache = new Map<string, Promise<string[] | null>>();
   const patchedPathsOf = (patch: string, dir: string): Promise<string[] | null> => {
-    let paths = patchedPathsCache.get(patch);
+    // A relative patch is a different file in each worktree.
+    const file = resolve(dir, expandHome(patch));
+    let paths = patchedPathsCache.get(file);
     if (paths === undefined) {
       paths = io.patchedPaths(patch, dir);
-      patchedPathsCache.set(patch, paths);
+      patchedPathsCache.set(file, paths);
     }
     return paths;
   };

@@ -231,6 +231,23 @@ describe("findHandedPullRequests", () => {
       );
       expect(dirs).toEqual(["/wt/repo/abc-1"]);
     });
+
+    it("reads a relative patch in each worktree, since each may hold a different one", async () => {
+      const changes = [{ path: "Makefile", staged: false }];
+      const found = await findHandedPullRequests(
+        [task("T1", { worktree: "/wt/repo/abc-1" }), task("T2", { worktree: "/wt/repo/abc-2" })],
+        [pr(), pr({ number: 13, headRefName: "feat/abc-2" })],
+        [{ ...REPOS[0], localPatch: "local.patch" }],
+        {
+          ...io({
+            "/wt/repo/abc-1": { ...WORKTREE, changes },
+            "/wt/repo/abc-2": { ...WORKTREE, toplevel: "/wt/repo/abc-2", branch: "feat/abc-2", changes },
+          }),
+          patchedPaths: async (_patch, dir) => (dir === "/wt/repo/abc-1" ? ["Makefile", "build.conf"] : ["build.conf"]),
+        },
+      );
+      expect(found.map((handed) => handed.dirty)).toEqual([false, true]);
+    });
   });
 });
 
@@ -239,7 +256,10 @@ describe("REAL_HANDED_IO.patchedPaths", () => {
     const dir = await mkdtemp(join(tmpdir(), "handed-patch-"));
     try {
       const git = (...args: string[]) =>
-        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", ...args], { cwd: dir, encoding: "utf8" });
+        execFileSync("git", ["-c", "user.name=t", "-c", "user.email=t@t", "-c", "commit.gpgsign=false", ...args], {
+          cwd: dir,
+          encoding: "utf8",
+        });
       git("init", "-q");
       await mkdir(join(dir, "sub"));
       await writeFile(join(dir, "build.conf"), "a\n");
