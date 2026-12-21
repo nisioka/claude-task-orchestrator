@@ -160,8 +160,8 @@ export function activeOrder(w: WorkflowStatuses): string[] {
 export function reportCategories(w: WorkflowStatuses): Record<string, string[]> {
   return {
     Done: terminalStatuses(w),
-    Doing: [w.wait, w.inProgress, w.inReview, w.test],
-    Todo: [w.queued, w.question, w.backlog, ...w.extraBacklog],
+    Doing: [w.question, w.inProgress, w.inReview, w.test],
+    Todo: [w.queued, w.wait, w.backlog, ...w.extraBacklog],
   };
 }
 
