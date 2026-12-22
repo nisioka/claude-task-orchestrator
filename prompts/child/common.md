@@ -49,6 +49,8 @@
 3. 担当者を人間へ変える
 4. Discord へ一報を入れる。担当者を変えても省かない。イシューの識別子と件名、人間に求めること、リンクを書く
 
+止まるとき、詰まったとき、人の返答や日時を待たないと進めないときの渡す先は `Question` です。コメントには、何を決めてほしいか、元のステータスとどこまで終わったかも書きます。`Wait` へは動かしません。`Wait` は、人間が外部要因を待つために置く、未着手の状態です。
+
 ```bash
 npx tsx {{coreDir}}/src/cli/personal-comment.ts --id=<ISSUE-ID> --body="本文"
 npx tsx {{coreDir}}/src/cli/personal-status.ts --id=<ISSUE-ID> --status="<渡す先>"

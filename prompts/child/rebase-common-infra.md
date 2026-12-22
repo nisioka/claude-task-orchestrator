@@ -47,7 +47,7 @@
 - 他の課題管理へ書いたなら、そのチケットの識別子と書いた内容
 - **確かめられていないこと。** `plan` を流していないことは書く
 
-`common.md` の「人間へ渡すとき」のとおりに渡します。ステータスを `In Progress` のまま置かないでください。rebase を通して PR が MERGEABLE に戻ったなら `In Review`、手で解決すべきファイルが多すぎて着手せずに渡すなら `Wait` です。`Done` / `Canceled` / `Duplicate` へは動かしません。
+`common.md` の「人間へ渡すとき」のとおりに渡します。ステータスを `In Progress` のまま置かないでください。rebase を通して PR が MERGEABLE に戻ったなら `In Review`、手で解決すべきファイルが多すぎて着手せずに渡すなら `Question` です。`Done` / `Canceled` / `Duplicate` へは動かしません。
 
 ```bash
 npx tsx {{coreDir}}/src/cli/personal-status.ts --id=<ISSUE-ID> --status="In Review"

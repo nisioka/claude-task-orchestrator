@@ -31,7 +31,8 @@ diagnosing failures and retrying, acting on review comments.
   <img alt="Four arrows leave the AI's loop for the human. Handing off is the exception, not the default" src="docs/img/duties-en-light.svg">
 </picture>
 
-The only mechanism for handing off is **changing the assignee**. The status stays where it is.
+The only mechanism for handing off is **changing the assignee**. The status says what is being asked
+for, never whose turn it is.
 
 ## What it optimises for
 
@@ -62,15 +63,18 @@ The human's queue is readable by duty:
 
 | Status | What the human is being asked for |
 |---|---|
-| `Question` | Confirm requirements (a) |
+| `Question` | Confirm requirements (a), or answer an AI that has stopped to ask |
 | `Test` | Test the running application (b) |
 | `In Review` | Review and merge (c) |
-| `Wait` | The AI is stuck and needs a hand, or something external has to arrive |
+| `Wait` | Check whether it has arrived. The human parks a task here, not yet started, until something external arrives |
 
-**The status is left alone because it records how far the work got.** A run that dies at PR creation
-still finished the implementation. Rolling it back to `Todo` erases that. The reason goes in a
-comment *before* the assignee changes — the assignee change is the signal that reaches the human, so
-the reason has to already be there when they open it.
+**A human handing work back leaves the status alone because it records how far the work got.**
+Rolling it back to `Todo` for every review comment erases that.
+
+**When the AI stops, gets stuck, or needs a reply or a date to arrive, it moves the task to
+`Question` and asks the human.** It never sets `Wait`. How far the work got goes in the comment, and
+the reason goes there *before* the assignee changes — the assignee change is the signal that reaches
+the human, so the reason has to already be there when they open it.
 
 **The AI is never allowed to conclude "this status can't be mine".** The only statuses excluded are
 `Backlog` and the terminal ones, and that list is a **denylist**, not an allowlist.

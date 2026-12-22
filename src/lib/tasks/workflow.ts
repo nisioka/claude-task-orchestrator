@@ -115,10 +115,10 @@ export function offTheQueueStatuses(w: WorkflowStatuses): string[] {
 /**
  * Which of the human's four duties each status implies.
  *
- * `wait` is external-cause waiting only — a person's reply, or a date. The duty
- * is to check whether the thing being waited on has arrived, not to unstick
- * anything: a failed run hands the task over by *assignee* and keeps its
- * status, so a stuck AI never lands in this list at all.
+ * `wait` is where the human parks a task, not yet started, until something
+ * external arrives. The duty is to check whether it has. The AI never sets it:
+ * one that stops, gets stuck, or needs a reply or a date asks through
+ * `question`.
  */
 export function humanDutyByStatus(w: WorkflowStatuses): Record<string, string> {
   return {
