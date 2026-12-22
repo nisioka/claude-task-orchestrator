@@ -275,7 +275,7 @@
       <path d="M657 300v46H228v-6" fill="none" stroke="var(--ai)" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#aa)"/>
       <text x="443" y="368" text-anchor="middle" font-size="11" fill="var(--ai)">担当者が戻れば、そこから AI が続ける</text>
     </svg>
-    <figcaption>渡し方は<strong>担当者の変更だけ</strong>です。<wbr>ステータスは何を求めているかを伝えるだけで、<wbr>誰の番かは決めません。</figcaption>
+    <figcaption>渡し方は<strong>担当者の変更だけ</strong>です。<wbr>ステータスはどこまで進んだかの記録なので、<wbr>動かしません。</figcaption>
   </figure>
 
   <!-- ── 責務 ───────────────────────────── -->
@@ -314,14 +314,14 @@
   <!-- ── 委譲の仕組み ───────────────────── -->
   <section>
     <div class="eyebrow">Handoff</div>
-    <h2>誰の番かは担当者だけで決まる。<wbr>ステータスでは決めない</h2>
+    <h2>渡すのは担当者だけ。<wbr>ステータスは動かさない</h2>
     <p class="intro">所有権は担当者だけで決まります。<wbr>担当者が AI なら、<wbr>ステータスが何であっても AI の仕事です。<wbr>だから人間も、<wbr>ステータスを動かさずに担当者だけを変えて仕事を戻します。</p>
 
     <div class="handoff">
-      <div><span class="st">Question</span><span>要件確認か、止まった AI の問いへの回答を待っている（責務 a）</span></div>
+      <div><span class="st">Question</span><span>要件確認を待っている（責務 a）</span></div>
       <div><span class="st">Test</span><span>実機テストを待っている（責務 b）</span></div>
       <div><span class="st">In Review</span><span>レビューとマージを待っている（責務 c）</span></div>
-      <div><span class="st">Wait</span><span>人間が外部要因を待つために置いた、未着手の状態。AI は付けない</span></div>
+      <div><span class="st">Wait</span><span>人間が外部要因を待つために置いた状態。AI は付けない</span></div>
     </div>
     <p class="intro">状態表示は<strong>件数ではなく責務別</strong>に答えます。<wbr>「3件あります」ではなく「要件確認が2件、レビューが1件、実機テストが3件」の形です。</p>
 
@@ -329,7 +329,7 @@
 
       <article class="decision">
         <h3>ステータスは進捗の記録なので、<wbr>巻き戻さない</h3>
-        <p>人間がレビュー指摘のたびに <code>Todo</code> へ戻すと、<wbr>どこまで進んだかが消えます。<wbr>AI は止まるときも詰まったときも <code>Question</code> にして人間に聞き、<wbr>どこまで進んだかをコメントに書きます。<wbr>渡すときは<strong>理由を先にコメントしてから</strong>担当者を変えます。<wbr>担当者の変更が人間に届く合図なので、<wbr>開いた時点で理由が載っている必要があります。</p>
+        <p>PR 作成で落ちても実装フェーズは終わっています。<wbr><code>Todo</code> へ戻すと、<wbr>その情報が消えます。<wbr>渡すときは<strong>理由を先にコメントしてから</strong>担当者を変えます。<wbr>担当者の変更が人間に届く合図なので、<wbr>開いた時点で理由が載っている必要があります。</p>
         <div class="incident">
           <span class="tag">何が起きたか</span>
           失敗経路がステータスを <code>Wait</code> へ動かしていました。<wbr>担当者は AI のままなので、<wbr>AI にはもう手がないのに AI のボールに残り、<wbr>人間へ渡ったことが誰にも分かりませんでした。

@@ -273,7 +273,7 @@
       <path d="M666 300v46H228v-6" fill="none" stroke="var(--ai)" stroke-width="1.6" stroke-dasharray="5 4" marker-end="url(#aa)"/>
       <text x="443" y="368" text-anchor="middle" font-size="11" fill="var(--ai)">assignee comes back, the AI picks up from there</text>
     </svg>
-    <figcaption>The only mechanism is <strong>changing the assignee</strong>. The status says what is being asked for, never whose turn it is.</figcaption>
+    <figcaption>The only mechanism is <strong>changing the assignee</strong>. The status records how far the work got, so it stays where it is.</figcaption>
   </figure>
 
   <!-- division of labour -->
@@ -312,14 +312,14 @@
   <!-- hand-off -->
   <section>
     <div class="eyebrow">Handoff</div>
-    <h2>The assignee decides whose turn it is, not the status</h2>
+    <h2>Hand off the assignee, not the status</h2>
     <p class="intro">Ownership is decided by the assignee and nothing else. If the assignee is the AI, the task is the AI&rsquo;s whatever its status. So a human hands work back the same way: change the assignee, leave the status alone.</p>
 
     <div class="handoff">
-      <div><span class="st">Question</span><span>Waiting on confirmed requirements, or on an answer for an AI that has stopped to ask (a)</span></div>
+      <div><span class="st">Question</span><span>Waiting on confirmed requirements (a)</span></div>
       <div><span class="st">Test</span><span>Waiting on a person to exercise the change (b)</span></div>
       <div><span class="st">In Review</span><span>Waiting on review and merge (c)</span></div>
-      <div><span class="st">Wait</span><span>Parked by the human, not yet started, until something external arrives. Never set by the AI</span></div>
+      <div><span class="st">Wait</span><span>Parked by the human until something external arrives. Never set by the AI</span></div>
     </div>
     <p class="intro">The status view answers <strong>by duty, not by count</strong>: not &ldquo;3 items&rdquo; but &ldquo;2 need requirements, 1 needs review, 3 need testing&rdquo;.</p>
 
@@ -327,7 +327,7 @@
 
       <article class="decision">
         <h3>Status records progress, so it is never rolled back</h3>
-        <p>Rolling a task back to <code>Todo</code> for every review comment erases how far it got. When the AI stops or gets stuck, it moves the task to <code>Question</code>, asks the human, and writes how far the work got in the comment. The reason goes in a comment <strong>before</strong> the assignee changes &mdash; the assignee change is the signal that reaches the human, so the reason has to already be there when they open it.</p>
+        <p>A run that dies at PR creation still finished the implementation. Rolling it back to <code>Todo</code> erases that. The reason goes in a comment <strong>before</strong> the assignee changes &mdash; the assignee change is the signal that reaches the human, so the reason has to already be there when they open it.</p>
         <div class="incident">
           <span class="tag">WHAT HAPPENED</span>
           A failure path used to move the status to <code>Wait</code>. The assignee stayed the AI, so the task remained the AI&rsquo;s ball with the AI out of moves, and nobody could tell it had been handed over at all.
