@@ -227,9 +227,10 @@ function printedFiles(name: string, args: string[]): string[] {
     let scripted = false;
     for (let i = 0; i < args.length; i++) {
       const arg = args[i]!;
-      if (/^-[A-Za-z]*[ef]$/.test(arg)) {
+      const script = /^-[nErsuz]*[ef](.*)$/.exec(arg);
+      if (script) {
         scripted = true;
-        i++;
+        if (!script[1]) i++;
       } else if (/^--(?:expression|file)=/.test(arg)) scripted = true;
       else if (!arg.startsWith("-")) files.push(arg);
     }
@@ -421,16 +422,19 @@ const KEEP_MS = 7 * 86_400_000;
 /**
  * What one session has read since the count last started over.
  *
- * One line per file, and `#<n>` for "the first n lines are dealt with". Both
- * are only ever appended, and the number says what the writer had seen, so a
- * read logged by a parallel tool call in the meantime still counts.
+ * One line per file, `#<n>` for "the first n lines are dealt with", and
+ * `-<file>` for one found to be changed, which is not asked about again. All are
+ * only ever appended, and the number says what the writer had seen, so a read
+ * logged by a parallel tool call in the meantime still counts.
  */
 async function readLog(logPath: string): Promise<{ files: string[]; length: number }> {
   const raw = await readFile(logPath, "utf-8").catch(() => "");
   const lines = raw.split("\n").slice(0, -1);
   const reset = lines.filter((line) => line.startsWith("#")).at(-1);
+  const changed = new Set(lines.filter((line) => line.startsWith("-")).map((line) => line.slice(1)));
   const rest = lines.slice(reset ? Number(reset.slice(1)) : 0);
-  return { files: [...new Set(rest.filter((line) => !line.startsWith("#")))], length: lines.length };
+  const files = new Set(rest.filter((line) => !/^[#-]/.test(line) && !changed.has(line)));
+  return { files: [...files], length: lines.length };
 }
 
 const startOver = (logPath: string, length: number) => appendFile(logPath, `#${length}\n`);
@@ -495,6 +499,7 @@ export async function watchRead(
   for (const [root, inside] of byRoot) {
     for (const file of await (options.changed ?? changedAmong)(root, inside)) changed.add(file);
   }
+  if (changed.size > 0) await appendFile(logPath, [...changed].map((file) => `-${file}\n`).join(""));
   const untouched = files.filter((file) => !changed.has(file));
   if (untouched.length < options.limit) return null;
 

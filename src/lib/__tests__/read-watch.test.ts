@@ -36,6 +36,7 @@ describe("filesShownByCommand", () => {
     ["cat src/a.ts src/b.ts", ["src/a.ts", "src/b.ts"]],
     ["sed -n '1,20p' src/a.ts; sed -n 5p \"src/b.ts\"", ["src/a.ts", "src/b.ts"]],
     ["sed -n -e 1p -e 3p src/a.ts", ["src/a.ts"]],
+    ["sed -ne1p src/a.ts", ["src/a.ts"]],
     ["head -n 20 src/a.ts && tail -5 src/b.ts", ["src/a.ts", "src/b.ts"]],
     ["cat src/a.ts | head -40", ["src/a.ts"]],
     ["cat src/a.ts 2>/dev/null", ["src/a.ts"]],
@@ -132,6 +133,23 @@ describe("watchRead", () => {
 
     for (const name of ["a", "b", "new", "c"]) expect(await read(name)).toBeNull();
     expect(await read("d")).toBeNull();
+  });
+
+  it("asks git about a changed file once", async () => {
+    const asked: string[][] = [];
+    const options = {
+      dir: join(dir, "state"),
+      limit: 2,
+      changed: async (_root: string, files: string[]) => {
+        asked.push(files.map((file) => file.replace(`${repo}/src/`, "")));
+        return new Set(files.filter((file) => /[ab]\.ts$/.test(file)));
+      },
+    };
+    const again = (name: string) => watchRead(call("Bash", { command: `cat src/${name}.ts` }), options);
+
+    for (const name of ["a", "b", "a", "b", "c"]) expect(await again(name)).toBeNull();
+    expect(asked).toEqual([["a.ts", "b.ts"]]);
+    expect(await again("d")).toContain("src/c.ts、src/d.ts");
   });
 
   it("stays quiet when there is no base to compare with", async () => {
