@@ -65,7 +65,7 @@ The human's queue is readable by duty:
 | `Question` | Confirm requirements (a) |
 | `Test` | Test the running application (b) |
 | `In Review` | Review and merge (c) |
-| `Wait` | The AI is stuck and needs a hand, or something external has to arrive |
+| `Wait` | Check whether it has arrived. The human parks a task here until something external arrives; the AI never sets it |
 
 **The status is left alone because it records how far the work got.** A run that dies at PR creation
 still finished the implementation. Rolling it back to `Todo` erases that. The reason goes in a

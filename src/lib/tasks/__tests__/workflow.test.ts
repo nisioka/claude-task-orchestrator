@@ -132,6 +132,13 @@ describe("reportCategories", () => {
       ].sort(),
     );
   });
+
+  it("counts a question as begun and a wait as not yet begun", () => {
+    const categories = reportCategories(DEFAULT_WORKFLOW);
+
+    expect(categories.Doing).toContain("Question");
+    expect(categories.Todo).toContain("Wait");
+  });
 });
 
 describe("promptNames", () => {

@@ -33,7 +33,7 @@
 | `queued` | `Todo` | 新規作成の着地先。予約実行が待つ場所でもある |
 | `inProgress` | `In Progress` | AIが着手したときに置く。二重投入の防止を兼ねる |
 | `question` | `Question` | 答えを待っている |
-| `wait` | `Wait` | 外部要因待ち。人の返答、日時 |
+| `wait` | `Wait` | 人間が外部要因を待つために置く状態。AIは付けない |
 | `inReview` | `In Review` | PRが出ていてレビューとマージ待ち |
 | `test` | `Test` | 実機テスト待ち |
 | `done` / `canceled` / `duplicate` | 同名 | 終了 |
