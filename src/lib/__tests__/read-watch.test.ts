@@ -44,6 +44,8 @@ describe("filesShownByCommand", () => {
     ['D=src\nfor f in a b; do echo "== $f"; cat "$D/${f}.ts"; done', ["src/a.ts", "src/b.ts"]],
     ["git show origin/main:src/a.ts | sed -n 1,40p", ["src/a.ts"]],
     ["(cat src/a.ts) # cat src/b.ts", ["src/a.ts"]],
+    ["cat < src/a.ts; sed -n 1,5p <src/b.ts", ["src/a.ts", "src/b.ts"]],
+    ["head --lines 10 src/a.ts", ["src/a.ts"]],
   ])("sees the files in: %s", (command, expected) => {
     expect(shown(command)).toEqual(expected);
   });
@@ -59,13 +61,22 @@ describe("filesShownByCommand", () => {
     "echo 'cat src/a.ts'",
     "cat $(git ls-files)",
     "cat src/*.ts",
+    "cat src/[ab].ts",
+    "cat src/missing.ts src",
+    "cat <<< src/a.ts",
+    "cat <&3 src/missing.ts",
+    "grep foo < src/a.ts",
     "cat $UNSET",
   ])("sees none in: %s", (command) => {
     expect(shown(command)).toEqual([]);
   });
 
-  it("takes variables from the environment", () => {
-    expect(shown("cat ~/note.md $JOB/log", { HOME: "/home/x", JOB: "/job" })).toEqual(["/home/x/note.md", "/job/log"]);
+  it("takes directories from the environment, and nothing else it holds", () => {
+    expect(shown("cat ~/src/a.ts $JOB/b.ts", { HOME: repo, JOB: join(repo, "src") })).toEqual(["src/a.ts", "src/b.ts"]);
+    const secrets = { TOKEN: "s3cret", SLASHED: "/s3cret" };
+    for (const command of ["cat $TOKEN", "git show HEAD:$TOKEN", "git show HEAD:src/$SLASHED", "git show HEAD:$SLASHED"]) {
+      expect(shown(command, secrets)).toEqual([]);
+    }
   });
 
   it("survives commands it cannot make sense of", () => {
@@ -115,6 +126,7 @@ describe("watchRead", () => {
   it("does not count files the branch or the working tree changes", async () => {
     await writeFile(join(repo, "src", "a.ts"), "changed\n");
     git("commit", "-qam", "change a");
+    await writeFile(join(repo, "src", "a.ts"), "a\n");
     await writeFile(join(repo, "src", "b.ts"), "changed\n");
     await writeFile(join(repo, "src", "new.ts"), "new\n");
 
@@ -128,6 +140,22 @@ describe("watchRead", () => {
     await read("b");
     expect(await watch(call("Agent", { prompt: "look" }))).toBeNull();
     expect(await read("c")).toBeNull();
+  });
+
+  it("keeps a read that a parallel call logs while the note is being made", async () => {
+    await read("a");
+    await read("b");
+    const note = await watchRead(call("Bash", { command: "cat src/c.ts" }), {
+      dir: join(dir, "state"),
+      limit: 3,
+      changed: async () => {
+        expect(await watchRead(call("Bash", { command: "cat src/d.ts" }), { dir: join(dir, "state"), limit: 9 })).toBeNull();
+        return new Set();
+      },
+    });
+    expect(note).toContain("3 本");
+    expect(await read("a")).toBeNull();
+    expect(await read("b")).toContain("src/d.ts、src/a.ts、src/b.ts");
   });
 
   it("counts each session apart, and forgets old ones", async () => {

@@ -1,5 +1,5 @@
 import { execFile } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { appendFile, mkdir, readdir, readFile, stat, unlink } from "node:fs/promises";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { promisify } from "node:util";
@@ -36,7 +36,7 @@ type Part = { text: string | null } | { variable: string };
 type Token =
   | { kind: "word"; parts: Part[] }
   | { kind: "operator"; value: string }
-  | { kind: "redirect"; stdout: boolean };
+  | { kind: "redirect"; stdout: boolean; input: boolean };
 
 const NAME = /^[A-Za-z_][A-Za-z0-9_]*/;
 
@@ -162,7 +162,11 @@ function tokenize(source: string): Token[] {
       const descriptor = only && "text" in only && only.text !== null && /^\d$/.test(only.text) ? only.text : null;
       if (descriptor !== null) parts = null;
       else flush();
-      tokens.push({ kind: "redirect", stdout: operator.includes(">") && (descriptor === null || descriptor === "1") });
+      tokens.push({
+        kind: "redirect",
+        stdout: operator.includes(">") && (descriptor === null || descriptor === "1"),
+        input: operator === "<" && (descriptor === null || descriptor === "0"),
+      });
       i += operator.length;
     } else if (two === "&&" || two === "||" || two === "|&" || two === ";;") {
       flush();
@@ -200,8 +204,11 @@ function expand(parts: Part[], variables: Variables): string[] {
 
 interface Command {
   words: Part[][];
+  input: Part[] | null;
   toFile: boolean;
 }
+
+const emptyCommand = (): Command => ({ words: [], input: null, toFile: false });
 
 const LEADING_KEYWORDS = new Set(["do", "then", "else", "elif", "if", "while", "until", "!", "{", "time", "command"]);
 /** Commands that pass their input on to be seen; anything else keeps only what it looked for. */
@@ -230,7 +237,7 @@ function printedFiles(name: string, args: string[]): string[] {
   }
   for (let i = 0; i < args.length; i++) {
     const arg = args[i]!;
-    if ((name === "head" || name === "tail") && /^-[nc]$/.test(arg)) i++;
+    if ((name === "head" || name === "tail") && /^(?:-[nc]|--lines|--bytes)$/.test(arg)) i++;
     else if (!/^[-+]/.test(arg)) files.push(arg);
   }
   return files;
@@ -248,15 +255,20 @@ export function repositoryRoot(path: string): string | null {
  * The files whose content a shell command put on the screen, by absolute path.
  *
  * Only what the text of the command says: names that come out of a glob, a
- * command substitution or `read` are left out, so the count errs low.
+ * command substitution or `read` are left out, so the count errs low. So are
+ * names no file answers to, which are misread arguments. The environment is
+ * used only for the directories it names: what comes out of here is written
+ * down and shown, and an environment holds secrets.
  */
 export function filesShownByCommand(source: string, cwd: string, env: NodeJS.ProcessEnv = process.env): string[] {
   const variables: Variables = new Map();
-  for (const [name, value] of Object.entries(env)) if (value !== undefined) variables.set(name, [value]);
+  for (const [name, value] of Object.entries(env)) {
+    if (value?.startsWith("/") && existsSync(value)) variables.set(name, [value]);
+  }
   const shown = new Set<string>();
   let directory = cwd;
   let pipeline: Command[] = [];
-  let command: Command = { words: [], toFile: false };
+  let command = emptyCommand();
 
   const locate = (path: string): string => {
     const here = resolve(directory, path);
@@ -264,7 +276,7 @@ export function filesShownByCommand(source: string, cwd: string, env: NodeJS.Pro
     return existsSync(here) ? here : resolve(cwd, path);
   };
 
-  const runCommand = ({ words, toFile }: Command, downstream: Command[]) => {
+  const runCommand = ({ words, input, toFile }: Command, downstream: Command[]) => {
     let rest = words;
     while (rest.length > 0 && LEADING_KEYWORDS.has(literal(rest[0]) ?? "")) rest = rest.slice(1);
     if (["export", "local", "declare"].includes(literal(rest[0]) ?? "")) rest = rest.slice(1);
@@ -302,10 +314,14 @@ export function filesShownByCommand(source: string, cwd: string, env: NodeJS.Pro
       if (!root) return;
       for (const arg of args.slice(at + 1)) {
         const object = /^[^-:][^:]*:(.+)$/.exec(arg);
-        if (object) shown.add(resolve(root, object[1]!));
+        if (object && !object[1]!.startsWith("/")) shown.add(resolve(root, object[1]!));
       }
     } else if (DISPLAYS.has(name) && name !== "cut") {
-      for (const file of printedFiles(name, args)) shown.add(locate(file));
+      const operands = printedFiles(name, args);
+      for (const file of operands.length > 0 || !input ? operands : expand(input, variables)) {
+        const path = locate(file);
+        if (statSync(path, { throwIfNoEntry: false })?.isFile()) shown.add(path);
+      }
     }
   };
 
@@ -313,7 +329,7 @@ export function filesShownByCommand(source: string, cwd: string, env: NodeJS.Pro
     pipeline.push(command);
     pipeline.forEach((each, index) => runCommand(each, pipeline.slice(index + 1)));
     pipeline = [];
-    command = { words: [], toFile: false };
+    command = emptyCommand();
   };
 
   const tokens = tokenize(source);
@@ -322,10 +338,14 @@ export function filesShownByCommand(source: string, cwd: string, env: NodeJS.Pro
     if (token.kind === "word") command.words.push(token.parts);
     else if (token.kind === "redirect") {
       if (token.stdout) command.toFile = true;
-      if (tokens[i + 1]?.kind === "word") i++;
+      const target = tokens[i + 1];
+      if (target?.kind === "word") {
+        if (token.input) command.input = target.parts;
+        i++;
+      }
     } else if (token.value === "|") {
       pipeline.push(command);
-      command = { words: [], toFile: false };
+      command = emptyCommand();
     } else endPipeline();
   }
   endPipeline();
@@ -366,7 +386,12 @@ async function git(root: string, args: string[]): Promise<string> {
   return stdout;
 }
 
-/** The ones among `files` that the branch or the working tree changes. */
+/**
+ * The ones among `files` that the branch or the working tree changes.
+ *
+ * A base that goes by none of these names makes the branch look longer than it
+ * is, which only silences the note.
+ */
 export async function changedAmong(root: string, files: string[]): Promise<Set<string>> {
   let nearest: { base: string; distance: number } | null = null;
   for (const ref of ["origin/HEAD", "origin/develop", "origin/main", "origin/master"]) {
@@ -379,24 +404,34 @@ export async function changedAmong(root: string, files: string[]): Promise<Set<s
     }
   }
   const paths = files.map((file) => `:(top,literal)${relative(root, file)}`);
-  const [tracked, untracked] = await Promise.all([
-    git(root, ["diff", "--name-only", "-z", nearest?.base ?? "HEAD", "--", ...paths]),
+  const changes = await Promise.all([
+    git(root, ["diff", "--name-only", "-z", nearest?.base ?? "HEAD", "HEAD", "--", ...paths]),
+    git(root, ["diff", "--name-only", "-z", "HEAD", "--", ...paths]),
     git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--full-name", "--", ...paths]),
   ]);
-  return new Set(`${tracked}${untracked}`.split("\0").filter(Boolean).map((path) => join(root, path)));
+  return new Set(changes.join("").split("\0").filter(Boolean).map((path) => join(root, path)));
 }
 
 // ─── The count, kept per session ────────────────────────────────────
 
-const RESET = "";
 const KEEP_MS = 7 * 86_400_000;
 
-/** One line per file, a blank line for "start over". Appended, so parallel tool calls lose nothing. */
-async function filesSinceReset(logPath: string): Promise<string[]> {
+/**
+ * What one session has read since the count last started over.
+ *
+ * One line per file, and `#<n>` for "the first n lines are dealt with". Both
+ * are only ever appended, and the number says what the writer had seen, so a
+ * read logged by a parallel tool call in the meantime still counts.
+ */
+async function readLog(logPath: string): Promise<{ files: string[]; length: number }> {
   const raw = await readFile(logPath, "utf-8").catch(() => "");
   const lines = raw.split("\n").slice(0, -1);
-  return [...new Set(lines.slice(lines.lastIndexOf(RESET) + 1))];
+  const reset = lines.filter((line) => line.startsWith("#")).at(-1);
+  const rest = lines.slice(reset ? Number(reset.slice(1)) : 0);
+  return { files: [...new Set(rest.filter((line) => !line.startsWith("#")))], length: lines.length };
 }
+
+const startOver = (logPath: string, length: number) => appendFile(logPath, `#${length}\n`);
 
 async function openLog(dir: string, sessionId: string): Promise<string> {
   const logPath = join(dir, `${sessionId}.log`);
@@ -437,7 +472,8 @@ export async function watchRead(
   if (agentId || !sessionId || !/^[\w-]+$/.test(sessionId)) return null;
 
   if (tool === "Agent" || tool === "Task") {
-    await appendFile(await openLog(options.dir, sessionId), `${RESET}\n`);
+    const logPath = await openLog(options.dir, sessionId);
+    await startOver(logPath, (await readLog(logPath)).length);
     return null;
   }
 
@@ -446,7 +482,7 @@ export async function watchRead(
   const logPath = await openLog(options.dir, sessionId);
   await appendFile(logPath, read.map((path) => `${path}\n`).join(""));
 
-  const files = await filesSinceReset(logPath);
+  const { files, length } = await readLog(logPath);
   if (files.length < options.limit) return null;
   const byRoot = new Map<string, string[]>();
   for (const file of files) {
@@ -460,6 +496,6 @@ export async function watchRead(
   const untouched = files.filter((file) => !changed.has(file));
   if (untouched.length < options.limit) return null;
 
-  await appendFile(logPath, `${RESET}\n`);
+  await startOver(logPath, length);
   return warningText(untouched, input.cwd ?? process.cwd());
 }

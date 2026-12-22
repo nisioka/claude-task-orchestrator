@@ -112,7 +112,7 @@ export function readWatchHook(stateDir: string): SettingsObject {
     hooks: {
       PostToolUse: [
         {
-          matcher: "Read|Bash|Agent",
+          matcher: "Read|Bash|Agent|Task",
           hooks: [{ type: "command", command: command.map(shellQuote).join(" "), timeout: 15 }],
         },
       ],
