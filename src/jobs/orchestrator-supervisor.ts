@@ -24,7 +24,7 @@ import {
   type HeartbeatRecord,
 } from "../lib/agent-runtime.js";
 import { readContextSample } from "../lib/session-context.js";
-import { writeChildSettings } from "../lib/child-settings.js";
+import { shellQuote, writeChildSettings } from "../lib/child-settings.js";
 import { modelFlags, renderPrompts } from "../lib/prompt-render.js";
 import { loadWorkflow, offTheQueueStatuses, promptNames } from "../lib/tasks/workflow.js";
 import { createTaskProvider } from "../lib/tasks/factory.js";
@@ -734,11 +734,6 @@ export async function runOrchestratorSupervisor(
 
 function settingsFlag(path: string): string {
   return `--settings ${shellQuote(path)}`;
-}
-
-/** Single-quoted for a POSIX shell, so `$` and quotes in the path reach the child as written. */
-function shellQuote(value: string): string {
-  return `'${value.replaceAll("'", `'\\''`)}'`;
 }
 
 /**

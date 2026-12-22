@@ -179,6 +179,9 @@ npx tsx src/cli/ci-wait.ts --repo=<owner/name> --pr=<番号>
 | `~/.config/ai-orchestrator/workflow.json` | ステータス名（[docs/workflow.md](docs/workflow.md)。無ければ既定） |
 | `~/.config/ai-orchestrator/child-settings.json` | 子の `--settings` に足す設定。子が使わないプラグインを `enabledPlugins` で `false` にする。無ければ足さない |
 
+子には、変更していないリポジトリのファイルを5本読むごとに、続きをサブエージェントに任せるよう促すフックも渡す。
+注意を足すだけで、読み取りは止めない（[src/lib/read-watch.ts](src/lib/read-watch.ts)）。
+
 - [docs/task-source.md](docs/task-source.md) — Linear / ClickUp の切り替えと、それぞれの癖
 - [docs/orchestrator-crontab.md](docs/orchestrator-crontab.md) — cron への登録と、指示ファイルの反映
 - [docs/multiple-accounts.md](docs/multiple-accounts.md) — タスクのグループごとに別の Claude アカウントで動かす

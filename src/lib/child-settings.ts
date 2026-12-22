@@ -1,5 +1,7 @@
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { join } from "node:path";
+import { CORE_DIR } from "./prompt-render.js";
 
 /**
  * The `--settings` files the resident session and its children start with.
@@ -12,14 +14,18 @@ import { join } from "node:path";
  * - `impl.json`: the repository's local settings plus the instance overlay. A
  *   child starts in another repository's worktree, so without this it would
  *   lose the permission rules it has always had. Written even when both are
- *   absent (as `{}`): the rendered prompt names the path, and a session reads
- *   that prompt only once, so the path must not come and go with the files
+ *   absent: the rendered prompt names the path, and a session reads that prompt
+ *   only once, so the path must not come and go with the files
  * - `judge.json`: the same, plus the repository's own `CLAUDE.md` left out. A
  *   judgement child starts here, and that file is the orchestrator's design
  *   document — read on every turn, used on none. The rules a judgement child
  *   does need live in its prompt instead
  * - `orchestrator.json`: only the `CLAUDE.md` exclusion. The session starts
  *   here, so it already has the local settings; the overlay is for children
+ *
+ * Both children's files also carry the hook that tells a child it is reading
+ * through a repository itself (`read-watch.ts`). The resident session does not
+ * survey code, so its file does not.
  *
  * The overlay is the instance's to write (`ORCHESTRATOR_CHILD_SETTINGS_PATH`),
  * typically the plugins no child uses. Plugin names belong to the machine, so
@@ -81,15 +87,54 @@ export async function readSettingsFile(path: string | null): Promise<SettingsObj
   return parsed;
 }
 
+/**
+ * How many untouched files a child may print before it is told.
+ *
+ * Lower, and many of the notes are about files the child goes on to edit;
+ * replayed over past sessions, that share stops falling from here up.
+ */
+const READ_WATCH_LIMIT = 5;
+
+/**
+ * The hook, spelled out from absolute paths: it runs in the child's worktree,
+ * with whatever `PATH` the daemon was started with.
+ */
+export function readWatchHook(stateDir: string): SettingsObject {
+  const command = [
+    process.execPath,
+    "--import",
+    createRequire(import.meta.url).resolve("tsx"),
+    join(CORE_DIR, "src", "cli", "read-watch.ts"),
+    `--dir=${join(stateDir, "read-watch")}`,
+    `--limit=${READ_WATCH_LIMIT}`,
+  ];
+  return {
+    hooks: {
+      PostToolUse: [
+        {
+          matcher: "Read|Bash|Agent",
+          hooks: [{ type: "command", command: command.map(shellQuote).join(" "), timeout: 15 }],
+        },
+      ],
+    },
+  };
+}
+
+/** Single-quoted for a POSIX shell, so `$` and quotes in the value arrive as written. */
+export function shellQuote(value: string): string {
+  return `'${value.replaceAll("'", `'\\''`)}'`;
+}
+
 export function composeChildSettings(input: {
   local: SettingsObject | null;
   overlay: SettingsObject | null;
+  hook: SettingsObject;
   repoDir: string;
 }): { impl: SettingsObject; judge: SettingsObject; orchestrator: SettingsObject } {
   const exclude = { claudeMdExcludes: repositoryClaudeMdFiles(input.repoDir) };
   return {
-    impl: mergeSettings(input.local, input.overlay),
-    judge: mergeSettings(input.local, input.overlay, exclude),
+    impl: mergeSettings(input.local, input.overlay, input.hook),
+    judge: mergeSettings(input.local, input.overlay, input.hook, exclude),
     orchestrator: exclude,
   };
 }
@@ -109,6 +154,7 @@ export async function writeChildSettings(input: {
   const composed = composeChildSettings({
     local: await readSettingsFile(join(input.repoDir, ".claude", "settings.local.json")),
     overlay: await readSettingsFile(input.overlayPath),
+    hook: readWatchHook(input.stateDir),
     repoDir: input.repoDir,
   });
   const dir = join(input.stateDir, "child-settings");
