@@ -389,8 +389,9 @@ async function git(root: string, args: string[]): Promise<string> {
 /**
  * The ones among `files` that the branch or the working tree changes.
  *
- * A base that goes by none of these names makes the branch look longer than it
- * is, which only silences the note.
+ * Whatever cannot be told counts as changed, which only silences the note: a
+ * base that goes by another name makes the branch look longer than it is, and
+ * with none of these names at all there is nothing to compare with.
  */
 export async function changedAmong(root: string, files: string[]): Promise<Set<string>> {
   let nearest: { base: string; distance: number } | null = null;
@@ -403,9 +404,10 @@ export async function changedAmong(root: string, files: string[]): Promise<Set<s
       // Not every repository has every name.
     }
   }
+  if (!nearest) return new Set(files);
   const paths = files.map((file) => `:(top,literal)${relative(root, file)}`);
   const changes = await Promise.all([
-    git(root, ["diff", "--name-only", "-z", nearest?.base ?? "HEAD", "HEAD", "--", ...paths]),
+    git(root, ["diff", "--name-only", "-z", nearest.base, "HEAD", "--", ...paths]),
     git(root, ["diff", "--name-only", "-z", "HEAD", "--", ...paths]),
     git(root, ["ls-files", "--others", "--exclude-standard", "-z", "--full-name", "--", ...paths]),
   ]);

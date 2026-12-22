@@ -134,6 +134,11 @@ describe("watchRead", () => {
     expect(await read("d")).toBeNull();
   });
 
+  it("stays quiet when there is no base to compare with", async () => {
+    git("update-ref", "-d", "refs/remotes/origin/main");
+    for (const name of ["a", "b", "c", "d"]) expect(await read(name)).toBeNull();
+  });
+
   it("leaves subagents alone, and starts over when one was sent", async () => {
     for (const name of ["a", "b", "c"]) expect(await read(name, { agent_id: "x" })).toBeNull();
     await read("a");
