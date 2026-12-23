@@ -179,6 +179,9 @@ npx tsx src/cli/ci-wait.ts --repo=<owner/name> --pr=<number>
 | `~/.config/ai-orchestrator/repositories.json` | The repositories to work on ([docs/repositories.md](docs/repositories.md)) |
 | `~/.config/ai-orchestrator/workflow.json` | Status names ([docs/workflow.md](docs/workflow.md); defaults apply if absent) |
 
+Children also get a hook that, for every five repository files they print without changing them, suggests handing
+the rest of the search to a subagent. It adds a note and never blocks ([src/lib/read-watch.ts](src/lib/read-watch.ts)).
+
 - [docs/task-source.md](docs/task-source.md) — switching between Linear and ClickUp, and what each gets wrong
 - [docs/orchestrator-crontab.md](docs/orchestrator-crontab.md) — the cron entries, and how an edited instruction file takes effect
 - [docs/multiple-accounts.md](docs/multiple-accounts.md) — running one orchestrator per task group, each under its own Claude account (Japanese)
