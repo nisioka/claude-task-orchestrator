@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmod, link, mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { chmod, link, mkdir, mkdtemp, readFile, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { existsSync, realpathSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -269,6 +269,11 @@ describe("against a real repository", () => {
     await chmod(objects, 0o555);
     expect((await inspectWorktree(path)).obstacle).toBe(objects);
     await chmod(objects, 0o755);
+
+    const registrations = join(main, ".git", "worktrees");
+    await chmod(registrations, 0o555);
+    expect((await inspectWorktree(path)).obstacle).toBe(registrations);
+    await chmod(registrations, 0o755);
   });
 
   it("finds a worktree of any repository inside, and forgets one whose directory is gone", async () => {
@@ -292,6 +297,28 @@ describe("against a real repository", () => {
     const elsewhere = join(root, "sub-fix");
     git(join(path, "sub"), "worktree", "add", "-q", "-b", "fix", elsewhere);
     expect((await inspectWorktree(path)).dependents).toEqual([elsewhere]);
+  });
+
+  it("finds a worktree inside whose .git is a symlink", async () => {
+    const path = await addWorktree("feat");
+    const inner = join(path, "inner");
+    git(main, "worktree", "add", "-q", "-b", "inner", inner);
+    await rename(join(inner, ".git"), join(root, "inner.git"));
+    await symlink(join(root, "inner.git"), join(inner, ".git"));
+    expect((await inspectWorktree(path)).dependents).toEqual([inner]);
+  });
+
+  it.skipIf(process.getuid?.() === 0)("does not take a dependent it cannot reach for one that is gone", async () => {
+    const path = await addWorktreeWithSubmodule();
+    const closed = join(root, "closed");
+    await mkdir(closed);
+    git(join(path, "sub"), "worktree", "add", "-q", "-b", "fix", join(closed, "fix"));
+    await chmod(closed, 0o000);
+    try {
+      expect((await inspectWorktree(path)).obstacle).toContain("EACCES");
+    } finally {
+      await chmod(closed, 0o755);
+    }
   });
 
   it("finds a worktree made from a clone inside", async () => {

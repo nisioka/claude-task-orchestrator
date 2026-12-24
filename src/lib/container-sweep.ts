@@ -475,6 +475,9 @@ async function gitOutput(cwd: string, args: string[]): Promise<string | null> {
   }
 }
 
+/** A full page may have left pull requests out. */
+export const PULL_REQUEST_LIMIT = 20;
+
 /**
  * All pull requests whose head is this branch, in any state.
  *
@@ -493,7 +496,7 @@ export async function findPullRequests(
       "pr", "list",
       "--head", branch,
       "--state", "all",
-      "--limit", "20",
+      "--limit", String(PULL_REQUEST_LIMIT),
       "--json", "number,state,url,mergedAt,closedAt,isCrossRepository",
     ],
     { cwd, maxBuffer: 10 * 1024 * 1024 },

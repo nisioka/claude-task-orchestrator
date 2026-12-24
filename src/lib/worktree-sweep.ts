@@ -9,13 +9,14 @@
 
 import { execFile, spawn } from "node:child_process";
 import { constants } from "node:fs";
-import { access, readdir, readFile, readlink, realpath } from "node:fs/promises";
+import { access, readdir, readFile, readlink, realpath, stat } from "node:fs/promises";
 import { dirname, join, resolve as resolvePath } from "node:path";
 import { promisify } from "node:util";
 import { isRunningAgent, type AgentSummary } from "./agent-runtime.js";
 import {
   pathExists,
   pickLatestFinished,
+  PULL_REQUEST_LIMIT,
   type ContainerRow,
   type PullRequestState,
 } from "./container-sweep.js";
@@ -131,6 +132,9 @@ export function decideByPullRequests(
 ): WorktreeDecision {
   const open = found.find((pr) => pr.state === "OPEN");
   if (open) return { entry, action: "keep", reason: "PR が開いている", pr: open };
+  if (found.length >= PULL_REQUEST_LIMIT) {
+    return { entry, action: "keep", reason: "PR が多く、すべては確かめられない" };
+  }
 
   // A fork's pull request shares only the branch name, which proves nothing about this branch.
   const prs = found.filter((pr) => !pr.isCrossRepository);
@@ -257,18 +261,18 @@ export interface WorktreeInspection {
  * An empty directory is no obstacle: only its parent has to be writable.
  */
 export async function inspectWorktree(path: string): Promise<WorktreeInspection> {
-  const parent = dirname(path);
-  if (!(await isWritable(parent))) return { obstacle: parent, dependents: [] };
-
   const gitDir = await gitDirOf(path);
   if (gitDir === null) return { obstacle: join(path, ".git"), dependents: [] };
+  for (const parent of [dirname(path), dirname(gitDir)]) {
+    if (!(await isWritable(parent))) return { obstacle: parent, dependents: [] };
+  }
 
   try {
     const found = await findPaths([
       path, gitDir, "-xdev",
       "(", "-type", "d", "!", "-writable", "!", "-empty", "-printf", "D%p\\0", ")",
-      "-o", "(", "-type", "f", "-name", ".git", "-printf", "G%p\\0", ")",
-      "-o", "(", "-type", "f", "-path", "*/worktrees/*/gitdir", "-printf", "L%p\\0", ")",
+      "-o", "(", "-name", ".git", "-xtype", "f", "-printf", "G%p\\0", ")",
+      "-o", "(", "-path", "*/worktrees/*/gitdir", "-xtype", "f", "-printf", "L%p\\0", ")",
     ]);
     const of = (kind: string) => found.filter((f) => f.startsWith(kind)).map((f) => f.slice(1));
     const obstacle = of("D")[0] ?? null;
@@ -285,7 +289,7 @@ export async function inspectWorktree(path: string): Promise<WorktreeInspection>
     for (const link of of("L")) {
       if (link === join(gitDir, "gitdir")) continue;
       const gitFile = resolvePath(dirname(link), (await readFile(link, "utf-8")).trim());
-      if (await pathExists(gitFile)) dependents.add(dirname(gitFile));
+      if (await isPresent(gitFile)) dependents.add(dirname(gitFile));
     }
     return { obstacle, dependents: [...dependents] };
   } catch (error) {
@@ -296,6 +300,18 @@ export async function inspectWorktree(path: string): Promise<WorktreeInspection>
 async function findPaths(args: string[]): Promise<string[]> {
   const { stdout } = await execFileAsync("find", args, { maxBuffer: 64 * 1024 * 1024 });
   return stdout.split("\0").filter(Boolean);
+}
+
+/** Unlike `pathExists`, a path that cannot be reached is an error, not an absence. */
+async function isPresent(path: string): Promise<boolean> {
+  try {
+    await stat(path);
+    return true;
+  } catch (error) {
+    const { code } = error as NodeJS.ErrnoException;
+    if (code === "ENOENT" || code === "ENOTDIR") return false;
+    throw error;
+  }
 }
 
 async function isWritable(path: string): Promise<boolean> {

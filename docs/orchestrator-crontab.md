@@ -267,7 +267,7 @@ PR が完了して60日を過ぎた worktree を `git worktree remove --force` �
 
 ```cron
 # worktree-sweep (JST 毎日 4:40)
-40 4 * * * ORCHESTRATOR_GROUP=<グループ> npx tsx src/index.ts worktree-sweep >> /tmp/worktree-sweep.log 2>&1
+40 4 * * * cd /path/to/repo && ORCHESTRATOR_GROUP=<グループ> npx tsx src/index.ts worktree-sweep >> /tmp/worktree-sweep.log 2>&1
 ```
 
 - 対象は `repositories.json` のリポジトリ。一覧がグループに分かれていれば、`ORCHESTRATOR_GROUP` と同じ `group` を持つものだけを見る。
@@ -279,7 +279,7 @@ PR が完了して60日を過ぎた worktree を `git worktree remove --force` �
   コミットも、登録と一緒に消える
 - 残すもの: リポジトリの本体、保護ブランチと `baseBranch`、detached HEAD、`git worktree lock` のかかったもの、PR が無いか引けなかったもの、
   消すと別の worktree が壊れるもの。中に別の worktree があるか、サブモジュールや中の clone から別の worktree を作っている場合が当たる
-- 消す直前に、ブランチと PR と使用中かをもう一度確かめる。初回は数が多く、調べ終えてから消すまでに時間が空く
+- 消す直前に、ブランチと PR を引き直し、最後に使用中かを確かめる。初回は数が多く、調べ終えてから消すまでに時間が空く
 - **中で動いているプロセスかセッション、停止中も含めた compose のコンテナ、マウントがあれば、その回は飛ばす。** プロセスは `/proc` の作業ディレクトリと
   実行ファイルの場所で見るので、Linux でだけ動く。どれかを読めなくなったら、そこから先は消さずにエラーで終わる
 - 自分の権限では消せないディレクトリがあれば消さずに失敗として出す。git はファイルの削除に途中で失敗しても登録を消すので、
@@ -294,5 +294,6 @@ npx tsx src/index.ts worktree-sweep --dry-run            # 対象・リポジト
 npx tsx src/index.ts worktree-sweep --dry-run --days=90  # 日数を変える
 ```
 
-空く容量は、ハードリンクで共有しているファイルを1回だけ数え、消す対象の外にもリンクがあれば数えない。全ファイルを読むので、
+空く容量は、ハードリンクで共有しているファイルを1回だけ数え、消す対象の外にもリンクがあれば数えない。リポジトリごとに数えるので、
+リポジトリをまたいで共有しているファイルは合計に入らず、その分だけ少なめに出る。全ファイルを読むので、
 worktree が数百個あると数分かかる。

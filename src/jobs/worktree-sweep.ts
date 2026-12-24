@@ -50,10 +50,8 @@ export interface WorktreeSweepDeps {
   loadRepositories(): Promise<RepositoryMapping[]>;
   listWorktrees(repositoryPath: string): Promise<WorktreeEntry[]>;
   findPullRequests(cwd: string, branch: string): Promise<PullRequestState[]>;
-  /** Read once: listing sessions is slow, and a new one also shows up as a process. */
-  listAgentUsers(): Promise<PathUser[]>;
-  /** Read again before every removal. */
-  listLiveUsers(): Promise<PathUser[]>;
+  /** Everything that would break if the directory under it vanished. Read again before every removal. */
+  listUsers(): Promise<PathUser[]>;
   inspect(path: string): Promise<WorktreeInspection>;
   removeWorktree(repositoryPath: string, path: string): Promise<void>;
   measureReclaimable(paths: string[]): Promise<number>;
@@ -68,18 +66,17 @@ function defaultDeps(): WorktreeSweepDeps {
     loadRepositories: async () => (await loadRepositoryConfig(repositoriesPath)).repositories,
     listWorktrees,
     findPullRequests,
-    listAgentUsers: async () => {
-      const agents = await tryListAgents(orchestrator.claudeExecutable);
-      if (agents === null) throw new Error("セッションの一覧を読めないため、使用中かを確かめられません");
-      return resolveUsers(agentUsers(agents, await listDaemonJobs()));
-    },
-    listLiveUsers: async () => {
-      const [processes, mounts, containers] = await Promise.all([
+    listUsers: async () => {
+      const [agents, held, processes, mounts, containers] = await Promise.all([
+        tryListAgents(orchestrator.claudeExecutable),
+        listDaemonJobs(),
         listProcessUsers(),
         listMountUsers(),
         listContainers(),
       ]);
-      return [...processes, ...mounts, ...(await resolveUsers(containerUsers(containers)))];
+      if (agents === null) throw new Error("セッションの一覧を読めません");
+      const asTyped = [...agentUsers(agents, held), ...containerUsers(containers)];
+      return [...processes, ...mounts, ...(await resolveUsers(asTyped))];
     },
     inspect: inspectWorktree,
     removeWorktree,
@@ -112,10 +109,10 @@ interface RepositoryResult {
 export async function runWorktreeSweep(
   args: WorktreeSweepArgs,
   now: Date = new Date(),
-  deps: WorktreeSweepDeps = defaultDeps(),
+  deps?: WorktreeSweepDeps,
 ): Promise<void> {
   try {
-    await sweep(args, now, deps);
+    await sweep(args, now, deps ?? defaultDeps());
   } catch (error) {
     // The dispatcher notifies about anything not marked this way, and a rehearsal sends nothing.
     if (args.dryRun && error instanceof Error) Object.assign(error, { notified: true });
@@ -131,7 +128,6 @@ async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps
   const baseBranches = configured.map((r) => r.baseBranch);
   const checkouts = await Promise.all(configured.map((r) => realpath(r.path).catch(() => r.path)));
 
-  const sessions = await deps.listAgentUsers();
   const failures: string[] = [];
   const seen = new Set<string>();
   const surveyed: Array<{ repository: RepositoryMapping; decisions: WorktreeDecision[] }> = [];
@@ -178,7 +174,7 @@ async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps
     }
   }
 
-  let live: PathUser[] | null = null;
+  let users: PathUser[] | null = null;
   let blind = false;
   const gone = new Set<string>();
   const results: RepositoryResult[] = [];
@@ -207,22 +203,8 @@ async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps
       : null;
 
     for (const [index, { entry, reason }] of targets.entries()) {
-      if (!blind) {
-        try {
-          if (live === null || !args.dryRun) live = await deps.listLiveUsers();
-        } catch (error) {
-          blind = true;
-          failures.push(`使用中かを確かめられないため、残りを消さずに止めました: ${summarizeError(error)}`);
-        }
-      }
-      if (blind || live === null) {
+      if (blind) {
         keep("使用中かを確かめられない");
-        continue;
-      }
-      const user = await findUser(entry.path, [...sessions, ...live]);
-      if (user) {
-        result.inUse += 1;
-        deps.log(`${prefix}飛ばす ${entry.path}: 使用中: ${user.description}`);
         continue;
       }
       try {
@@ -234,10 +216,26 @@ async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps
           continue;
         }
         const { obstacle, dependents } = rehearsed?.[index] ?? (await deps.inspect(entry.path));
-        const dependent = dependents.find((path) => !gone.has(path));
+        // Only a rehearsal has to look past what it pretended to remove.
+        const dependent = dependents.find((path) => !(args.dryRun && gone.has(path)));
         if (dependent) {
           keep("消すと壊れる worktree がある");
           deps.log(`${prefix}残す ${entry.path}: 消すと壊れる worktree がある: ${dependent}`);
+          continue;
+        }
+
+        try {
+          if (users === null || !args.dryRun) users = await deps.listUsers();
+        } catch (error) {
+          blind = true;
+          keep("使用中かを確かめられない");
+          failures.push(`使用中かを確かめられないため、残りを消さずに止めました: ${summarizeError(error)}`);
+          continue;
+        }
+        const user = await findUser(entry.path, users);
+        if (user) {
+          result.inUse += 1;
+          deps.log(`${prefix}飛ばす ${entry.path}: 使用中: ${user.description}`);
           continue;
         }
         if (obstacle) throw new Error(`自分の権限では消せないものがあります: ${obstacle}`);

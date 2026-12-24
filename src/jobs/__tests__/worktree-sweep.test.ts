@@ -3,8 +3,8 @@ import { existsSync, realpathSync } from "node:fs";
 import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
-import type { PullRequestState } from "../../lib/container-sweep.js";
+import { describe, expect, it, vi } from "vitest";
+import { PULL_REQUEST_LIMIT, type PullRequestState } from "../../lib/container-sweep.js";
 import {
   inspectWorktree,
   listProcessUsers,
@@ -51,8 +51,7 @@ function setup(over: Partial<WorktreeSweepDeps> & { entries?: WorktreeEntry[] } 
       return entries;
     },
     findPullRequests: async () => merged(),
-    listAgentUsers: async () => [],
-    listLiveUsers: async () => [],
+    listUsers: async () => [],
     inspect: async () => ({ obstacle: null, dependents: [] }),
     removeWorktree: async (_, path) => {
       removed.push(path);
@@ -91,19 +90,50 @@ describe("runWorktreeSweep", () => {
 
   it("skips a worktree a session, a process or a container is using", async () => {
     const user = { path: "/w/feat/sub", description: "使用者" };
-    for (const over of [{ listAgentUsers: async () => [user] }, { listLiveUsers: async () => [user] }]) {
-      const t = setup(over);
-      await t.run();
-      expect(t.removed).toEqual([]);
-      expect(t.log()).toContain("使用中: 使用者");
-    }
+    const t = setup({ listUsers: async () => [user] });
+    await t.run();
+    expect(t.removed).toEqual([]);
+    expect(t.log()).toContain("使用中: 使用者");
+  });
+
+  it("looks for users after the slow checks, right before removing", async () => {
+    const order: string[] = [];
+    const t = setup({
+      inspect: async () => {
+        order.push("inspect");
+        return { obstacle: null, dependents: [] };
+      },
+      listUsers: async () => {
+        order.push("users");
+        return [];
+      },
+    });
+    await t.run();
+    expect(order).toEqual(["inspect", "users"]);
+  });
+
+  it("does not forgive a dependent that is there again after having been removed", async () => {
+    const inner = "/w/outer/.claude/worktrees/inner";
+    const t = setup({
+      entries: [entry("outer"), entry("inner", { path: inner })],
+      // 本番の inspect はディスクを見るので、返ってきた依存先は今そこにある
+      inspect: async (path) => ({ obstacle: null, dependents: path === "/w/outer" ? [inner] : [] }),
+    });
+    await t.run();
+    expect(t.removed).toEqual([inner]);
+  });
+
+  it("keeps a worktree whose pull requests fill the page, because an open one may lie beyond it", async () => {
+    const t = setup({ findPullRequests: async () => Array.from({ length: PULL_REQUEST_LIMIT }, () => merged()[0]) });
+    await t.run();
+    expect(t.removed).toEqual([]);
   });
 
   it("looks for users again before each removal", async () => {
     let looks = 0;
     const t = setup({
       entries: [entry("one"), entry("two")],
-      listLiveUsers: async () => (++looks === 1 ? [] : [{ path: "/w/two", description: "" }]),
+      listUsers: async () => (++looks === 1 ? [] : [{ path: "/w/two", description: "" }]),
     });
     await t.run();
     expect(t.removed).toEqual(["/w/one"]);
@@ -129,7 +159,7 @@ describe("runWorktreeSweep", () => {
   });
 
   it("stops before deleting anything when it cannot tell what is in use", async () => {
-    const t = setup({ listLiveUsers: () => Promise.reject(new Error("docker に繋がらない")) });
+    const t = setup({ listUsers: () => Promise.reject(new Error("docker に繋がらない")) });
     await expect(t.run()).rejects.toThrow("docker");
     expect(t.removed).toEqual([]);
   });
@@ -137,7 +167,11 @@ describe("runWorktreeSweep", () => {
   it("keeps a worktree another one depends on, and removes both once both are finished", async () => {
     const inner = "/w/outer/.claude/worktrees/inner";
     const entries = [entry("outer"), entry("inner", { path: inner })];
-    const inspect = async (path: string) => ({ obstacle: null, dependents: path === "/w/outer" ? [inner] : [] });
+    const gone = new Set<string>();
+    const inspect = async (path: string) => ({
+      obstacle: null,
+      dependents: path === "/w/outer" && !gone.has(inner) ? [inner] : [],
+    });
     const kept = setup({
       entries,
       inspect,
@@ -146,9 +180,17 @@ describe("runWorktreeSweep", () => {
     await kept.run();
     expect(kept.removed).toEqual([]);
 
-    const both = setup({ entries, inspect });
-    await both.run();
-    expect(both.removed).toEqual([inner, "/w/outer"]);
+    const rehearsal = setup({ entries, inspect });
+    await rehearsal.run(true);
+    expect(rehearsal.log()).toMatch(/合計: 全 2 \/ 消す 2 /);
+
+    const removed: string[] = [];
+    const removeWorktree = async (_: string, path: string) => {
+      gone.add(path);
+      removed.push(path);
+    };
+    await setup({ entries, inspect, removeWorktree }).run();
+    expect(removed).toEqual([inner, "/w/outer"]);
   });
 
   it("carries on past a worktree it cannot delete, and reports it at the end", async () => {
@@ -164,6 +206,13 @@ describe("runWorktreeSweep", () => {
     const inspect = async () => ({ obstacle: "/w/feat/build", dependents: [] });
     await expect(setup({ inspect }).run(true)).rejects.toMatchObject({ notified: true });
     await expect(setup({ inspect }).run()).rejects.not.toHaveProperty("notified");
+
+    vi.stubEnv("ORCHESTRATOR_GROUP", "typo");
+    try {
+      await expect(runWorktreeSweep({ dryRun: true, retentionDays: 60 })).rejects.toMatchObject({ notified: true });
+    } finally {
+      vi.unstubAllEnvs();
+    }
   });
 
   it("reports what already failed when it later loses sight of what is in use, and stops deleting", async () => {
@@ -171,7 +220,7 @@ describe("runWorktreeSweep", () => {
     const t = setup({
       entries: [entry("stuck"), entry("one"), entry("two")],
       inspect: async (path) => ({ obstacle: path === "/w/stuck" ? "/w/stuck/build" : null, dependents: [] }),
-      listLiveUsers: async () => {
+      listUsers: async () => {
         if (++looks > 2) throw new Error("docker に繋がらない");
         return [];
       },
@@ -249,7 +298,7 @@ describe("runWorktreeSweep on a real repository", () => {
         listWorktrees,
         findPullRequests: async (_, branch) =>
           branch === "no-pr" ? [] : merged(branch === "recent" ? "2026-08-01T00:00:00Z" : OLD),
-        listLiveUsers: () => listProcessUsers(),
+        listUsers: listProcessUsers,
         inspect: inspectWorktree,
         removeWorktree,
         measureReclaimable,
