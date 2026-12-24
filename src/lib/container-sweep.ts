@@ -90,6 +90,8 @@ export interface PullRequestState {
   url: string;
   mergedAt: string | null;
   closedAt: string | null;
+  /** The head lives in another repository, so only the branch name matches. */
+  isCrossRepository?: boolean;
 }
 
 export type SweepAction =
@@ -295,7 +297,7 @@ function isOlderThan(at: Date | null, now: Date, ms: number): boolean {
 }
 
 /** The most recently closed pull request, which is the one that ended the work. */
-function pickLatestFinished(prs: PullRequestState[]): PullRequestState | null {
+export function pickLatestFinished(prs: PullRequestState[]): PullRequestState | null {
   const withTime = prs
     .map((pr) => ({ pr, at: pr.mergedAt ?? pr.closedAt }))
     .filter((x): x is { pr: PullRequestState; at: string } => x.at !== null);
@@ -473,6 +475,9 @@ async function gitOutput(cwd: string, args: string[]): Promise<string | null> {
   }
 }
 
+/** A full page may have left pull requests out. */
+export const PULL_REQUEST_LIMIT = 20;
+
 /**
  * All pull requests whose head is this branch, in any state.
  *
@@ -491,8 +496,8 @@ export async function findPullRequests(
       "pr", "list",
       "--head", branch,
       "--state", "all",
-      "--limit", "20",
-      "--json", "number,state,url,mergedAt,closedAt",
+      "--limit", String(PULL_REQUEST_LIMIT),
+      "--json", "number,state,url,mergedAt,closedAt,isCrossRepository",
     ],
     { cwd, maxBuffer: 10 * 1024 * 1024 },
   );
