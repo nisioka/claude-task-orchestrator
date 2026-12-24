@@ -1,0 +1,136 @@
+import { describe, expect, it } from "vitest";
+import type { PullRequestState } from "../../lib/container-sweep.js";
+import type { WorktreeEntry } from "../../lib/worktree-sweep.js";
+import { parseWorktreeSweepArgs, runWorktreeSweep, type WorktreeSweepDeps } from "../worktree-sweep.js";
+
+const NOW = new Date("2026-08-25T12:00:00Z");
+const OLD = "2026-05-01T00:00:00Z";
+
+function entry(branch: string, over: Partial<WorktreeEntry> = {}): WorktreeEntry {
+  return { path: `/w/${branch}`, branch, isMain: false, locked: false, missing: false, ...over };
+}
+
+function merged(at = OLD): PullRequestState[] {
+  return [{ number: 7, state: "MERGED", url: "", mergedAt: at, closedAt: at }];
+}
+
+function setup(over: Partial<WorktreeSweepDeps> & { entries?: WorktreeEntry[] } = {}) {
+  const removed: string[] = [];
+  const lines: string[] = [];
+  const { entries = [entry("main", { path: "/r/a", isMain: true }), entry("feat")], ...rest } = over;
+  const deps: WorktreeSweepDeps = {
+    group: "work",
+    loadRepositories: async () => [
+      { label: "repo-a", path: "/r/a", baseBranch: "main", group: "work" },
+      { label: "repo-b", path: "/r/b", baseBranch: "main", group: "private" },
+    ],
+    listWorktrees: async (path) => {
+      if (path !== "/r/a") throw new Error(`別のグループのリポジトリを読んだ: ${path}`);
+      return entries;
+    },
+    findPullRequests: async () => merged(),
+    listAgentUsers: async () => [],
+    listLiveUsers: async () => [],
+    findObstacle: async () => null,
+    removeWorktree: async (_, path) => {
+      removed.push(path);
+    },
+    measureReclaimable: async (paths) => paths.length * 1024 ** 3,
+    log: (line) => lines.push(line),
+    ...rest,
+  };
+  const run = (dryRun = false) => runWorktreeSweep({ dryRun, retentionDays: 60 }, NOW, deps);
+  return { run, removed, log: () => lines.join("\n") };
+}
+
+describe("parseWorktreeSweepArgs", () => {
+  it("reads the flags, and stops at a typo", () => {
+    expect(parseWorktreeSweepArgs([])).toEqual({ dryRun: false, retentionDays: 60 });
+    expect(parseWorktreeSweepArgs(["--dry-run", "--days=90"])).toEqual({ dryRun: true, retentionDays: 90 });
+    expect(() => parseWorktreeSweepArgs(["--dryrun"])).toThrow();
+    expect(() => parseWorktreeSweepArgs(["--days=0"])).toThrow();
+  });
+});
+
+describe("runWorktreeSweep", () => {
+  it("removes the finished worktree and never the main checkout", async () => {
+    const t = setup();
+    await t.run();
+    expect(t.removed).toEqual(["/w/feat"]);
+  });
+
+  it("deletes nothing in a dry run, and says how many and how much", async () => {
+    const t = setup();
+    await t.run(true);
+    expect(t.removed).toEqual([]);
+    expect(t.log()).toContain("消す /w/feat");
+    expect(t.log()).toMatch(/repo-a: 全 2 \/ 消す 1 .*空く見込み 1\.0 GB/);
+  });
+
+  it("skips a worktree a session, a process or a container is using", async () => {
+    const user = { path: "/w/feat/sub", description: "使用者" };
+    for (const over of [{ listAgentUsers: async () => [user] }, { listLiveUsers: async () => [user] }]) {
+      const t = setup(over);
+      await t.run();
+      expect(t.removed).toEqual([]);
+      expect(t.log()).toContain("使用中: 使用者");
+    }
+  });
+
+  it("looks for users again before each removal", async () => {
+    let looks = 0;
+    const t = setup({
+      entries: [entry("one"), entry("two")],
+      listLiveUsers: async () => (++looks === 1 ? [] : [{ path: "/w/two", description: "" }]),
+    });
+    await t.run();
+    expect(t.removed).toEqual(["/w/one"]);
+  });
+
+  it("stops before deleting anything when it cannot tell what is in use", async () => {
+    const t = setup({ listLiveUsers: () => Promise.reject(new Error("docker に繋がらない")) });
+    await expect(t.run()).rejects.toThrow("docker");
+    expect(t.removed).toEqual([]);
+  });
+
+  it("keeps an outer worktree while one inside it stays, and removes both once both are finished", async () => {
+    const entries = [entry("outer"), entry("inner", { path: "/w/outer/.claude/worktrees/inner" })];
+    const kept = setup({
+      entries,
+      findPullRequests: async (_, branch) => merged(branch === "inner" ? "2026-08-20T00:00:00Z" : OLD),
+    });
+    await kept.run();
+    expect(kept.removed).toEqual([]);
+
+    const both = setup({ entries });
+    await both.run();
+    expect(both.removed).toEqual(["/w/outer/.claude/worktrees/inner", "/w/outer"]);
+  });
+
+  it("carries on past a worktree it cannot delete, and reports it at the end", async () => {
+    const t = setup({
+      entries: [entry("stuck"), entry("feat")],
+      findObstacle: async (path) => (path === "/w/stuck" ? "/w/stuck/build" : null),
+    });
+    await expect(t.run()).rejects.toThrow("/w/stuck/build");
+    expect(t.removed).toEqual(["/w/feat"]);
+  });
+
+  it("stays quiet about one failed lookup, and speaks up when every lookup failed", async () => {
+    const entries = [entry("main", { isMain: true }), entry("one"), entry("two")];
+    const one = setup({
+      entries,
+      findPullRequests: async (_, branch) => {
+        if (branch === "one") throw new Error("timeout");
+        return merged();
+      },
+    });
+    await one.run();
+    expect(one.removed).toEqual(["/w/two"]);
+    expect(one.log()).toContain("残す /w/one");
+
+    const all = setup({ entries, findPullRequests: () => Promise.reject(new Error("HTTP 401")) });
+    await expect(all.run()).rejects.toThrow("HTTP 401");
+    expect(all.removed).toEqual([]);
+  });
+});

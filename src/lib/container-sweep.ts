@@ -295,7 +295,7 @@ function isOlderThan(at: Date | null, now: Date, ms: number): boolean {
 }
 
 /** The most recently closed pull request, which is the one that ended the work. */
-function pickLatestFinished(prs: PullRequestState[]): PullRequestState | null {
+export function pickLatestFinished(prs: PullRequestState[]): PullRequestState | null {
   const withTime = prs
     .map((pr) => ({ pr, at: pr.mergedAt ?? pr.closedAt }))
     .filter((x): x is { pr: PullRequestState; at: string } => x.at !== null);

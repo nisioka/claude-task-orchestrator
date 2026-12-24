@@ -259,3 +259,37 @@ npx tsx src/index.ts container-sweep --grace-hours=0    # 完了直後のPRも�
   記録は `CONTAINER_SWEEP_STATE_PATH`（既定 `$ORCHESTRATOR_STATE_DIR/container-sweep.json`）。
   記録を失っても起きるのは通知が 1 回早まることだけで、停止の判定には使わない
 - stdout には毎回全件出す。減らすのは通知であって記録ではない
+
+## 完了した worktree の掃除 (worktree-sweep)
+
+PR が完了して60日を過ぎた worktree を `git worktree remove --force` で消す。ブランチは残るので、要れば同じ場所に作り直せる。
+検証用コンテナの回収と同じく、誰が作ったかは記録せず、毎回 worktree とブランチと PR の状態を読んで決める。
+
+```cron
+# worktree-sweep (JST 毎日 4:40)
+40 4 * * * ORCHESTRATOR_GROUP=<グループ> npx tsx src/index.ts worktree-sweep >> /tmp/worktree-sweep.log 2>&1
+```
+
+- 対象は `repositories.json` のリポジトリ。一覧がグループに分かれていれば、`ORCHESTRATOR_GROUP` と同じ `group` を持つものだけを見る。
+  分かれているのに指定が無ければ、何も消さずにエラーで止まる
+- 完了はマージと未マージのクローズの両方。同じブランチに PR が複数あれば最後に完了したものから数え、1本でも開いていれば残す
+- **未コミットの変更と、push していないコミットは見ない。** 消した worktree の未コミットの変更は戻らない。サブモジュールの中だけにある
+  コミットも、登録と一緒に消える
+- 残すもの: リポジトリの本体、保護ブランチと `baseBranch`、detached HEAD、`git worktree lock` のかかったもの、PR が無いか引けなかったもの、
+  中に残す worktree を持つもの
+- **中で動いているプロセスかセッション、停止中も含めた compose のコンテナがあれば、その回は飛ばす。** プロセスは `/proc` の作業ディレクトリと
+  実行ファイルの場所で見るので、Linux でだけ動く。プロセス・コンテナ・セッションのどれかを読めなければ、消さずにエラーで止まる
+- 別のユーザーが所有する、中身のあるディレクトリがあれば消さずに失敗として出す。git はファイルの削除に途中で失敗しても登録を消すので、
+  始めてしまうと次の回から見つけられない残骸になる
+- 通知は失敗があったときだけ。1件の失敗でほかを止めない。PR を1件だけ引けなかった回は黙って次に任せ、リポジトリの全件で引けなければ失敗にする
+- Docker のボリュームは消さない
+
+手で確かめるとき:
+
+```bash
+npx tsx src/index.ts worktree-sweep --dry-run            # 対象・リポジトリごとの件数・空く容量の見込み。1つも消さない
+npx tsx src/index.ts worktree-sweep --dry-run --days=90  # 日数を変える
+```
+
+空く容量は、ハードリンクで共有しているファイルを1回だけ数え、消す対象の外にもリンクがあれば数えない。全ファイルを読むので、
+worktree が数百個あると10分単位でかかる。

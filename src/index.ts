@@ -4,6 +4,7 @@ import { runOrchestratorSupervisor, parseSupervisorArgs } from "./jobs/orchestra
 import { runOrchestratorStatus } from "./jobs/orchestrator-status.js";
 import { runOrchestratorGate } from "./jobs/orchestrator-gate.js";
 import { runContainerSweep, parseContainerSweepArgs } from "./jobs/container-sweep.js";
+import { runWorktreeSweep, parseWorktreeSweepArgs } from "./jobs/worktree-sweep.js";
 import { runDashboard } from "./jobs/dashboard.js";
 import { writeRunMarker } from "./lib/run-log.js";
 
@@ -20,6 +21,7 @@ export type CoreJobName =
   | "orchestrator-status"
   | "orchestrator-gate"
   | "container-sweep"
+  | "worktree-sweep"
   | "dashboard";
 
 // The orchestrator itself is deliberately absent: it is a resident session,
@@ -30,6 +32,7 @@ const JOBS: Record<CoreJobName, () => Promise<void>> = {
   "orchestrator-status": runOrchestratorStatus,
   "orchestrator-gate": runOrchestratorGate,
   "container-sweep": () => runContainerSweep(parseContainerSweepArgs(process.argv.slice(3))),
+  "worktree-sweep": () => runWorktreeSweep(parseWorktreeSweepArgs(process.argv.slice(3))),
   dashboard: runDashboard,
 };
 
@@ -46,6 +49,8 @@ Available jobs:
   orchestrator-gate        待機明けに巡回が要るかを判定する (常駐セッションが待機の最後に呼ぶ)
   container-sweep          PRが完了した worktree の検証用コンテナを停止する
                            (--dry-run で判定だけ / --grace-hours=N / --report-after-days=N)
+  worktree-sweep           PRが完了して60日を過ぎた worktree を消す。ブランチは残す
+                           (--dry-run で対象・件数・空く容量の見込みだけ / --days=N で日数を変更)
   dashboard                状態をローカルの Web ダッシュボードで表示する (常駐。読み取り専用)`);
 }
 
