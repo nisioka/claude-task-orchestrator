@@ -129,11 +129,12 @@ export function decideByPullRequests(
   now: Date,
   retentionDays: number,
 ): WorktreeDecision {
+  const open = found.find((pr) => pr.state === "OPEN");
+  if (open) return { entry, action: "keep", reason: "PR が開いている", pr: open };
+
+  // A fork's pull request shares only the branch name, which proves nothing about this branch.
   const prs = found.filter((pr) => !pr.isCrossRepository);
   if (prs.length === 0) return { entry, action: "keep", reason: "PR が無い" };
-
-  const open = prs.find((pr) => pr.state === "OPEN");
-  if (open) return { entry, action: "keep", reason: "PR が開いている", pr: open };
 
   const finished = pickLatestFinished(prs);
   const finishedAt = Date.parse(finished?.mergedAt ?? finished?.closedAt ?? "");
@@ -174,6 +175,13 @@ export async function findUser(
   // /proc reports resolved paths, git and compose report them as registered.
   const resolved = await realpath(worktree).catch(() => worktree);
   return users.find((u) => isInside(u.path, worktree) || isInside(u.path, resolved)) ?? null;
+}
+
+/** Compose labels and session records keep the path as typed, symlinks included. */
+export async function resolveUsers(users: PathUser[]): Promise<PathUser[]> {
+  return Promise.all(
+    users.map(async (u) => ({ ...u, path: await realpath(u.path).catch(() => u.path) })),
+  );
 }
 
 /**
@@ -257,29 +265,27 @@ export async function inspectWorktree(path: string): Promise<WorktreeInspection>
 
   try {
     const found = await findPaths([
-      path, "-xdev",
+      path, gitDir, "-xdev",
       "(", "-type", "d", "!", "-writable", "!", "-empty", "-printf", "D%p\\0", ")",
       "-o", "(", "-type", "f", "-name", ".git", "-printf", "G%p\\0", ")",
+      "-o", "(", "-type", "f", "-path", "*/worktrees/*/gitdir", "-printf", "L%p\\0", ")",
     ]);
-    const obstacle = found.find((f) => f.startsWith("D"))?.slice(1) ?? null;
-    const gitFiles = found.filter((f) => f.startsWith("G")).map((f) => f.slice(1));
+    const of = (kind: string) => found.filter((f) => f.startsWith(kind)).map((f) => f.slice(1));
+    const obstacle = of("D")[0] ?? null;
 
     const dependents = new Set<string>();
-    for (const file of gitFiles) {
+    for (const file of of("G")) {
       if (dirname(file) === path) continue;
       // A submodule's `.git` file points at `modules/`, a worktree's at `worktrees/<id>`.
       const target = (await readFile(file, "utf-8")).trim();
       if (/\/worktrees\/[^/]+$/.test(target)) dependents.add(dirname(file));
     }
-    // git keeps a submodule's repository under this worktree's own admin
-    // directory, so worktrees made from the submodule lose theirs with it.
-    const modules = join(gitDir, "modules");
-    if (await pathExists(modules)) {
-      const links = await findPaths([modules, "-type", "f", "-path", "*/worktrees/*/gitdir", "-print0"]);
-      for (const link of links) {
-        const gitFile = resolvePath(dirname(link), (await readFile(link, "utf-8")).trim());
-        if (await pathExists(gitFile)) dependents.add(dirname(gitFile));
-      }
+    // A repository that goes along — a clone inside, or a submodule, which git keeps
+    // under the admin directory — takes the history of its own worktrees with it.
+    for (const link of of("L")) {
+      if (link === join(gitDir, "gitdir")) continue;
+      const gitFile = resolvePath(dirname(link), (await readFile(link, "utf-8")).trim());
+      if (await pathExists(gitFile)) dependents.add(dirname(gitFile));
     }
     return { obstacle, dependents: [...dependents] };
   } catch (error) {

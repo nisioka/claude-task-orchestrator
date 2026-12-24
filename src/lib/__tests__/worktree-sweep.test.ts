@@ -19,6 +19,7 @@ import {
   parseMountInfo,
   parseWorktreeList,
   removeWorktree,
+  resolveUsers,
   screenWorktree,
   selectRepositories,
   type WorktreeEntry,
@@ -116,9 +117,9 @@ describe("decideByPullRequests", () => {
     expect(decide([pr(), pr({ number: 2, mergedAt: daysAgo(5) })])).toBe("keep");
   });
 
-  it("ignores a pull request from a fork that happens to use the same branch name", () => {
+  it("does not take a fork's pull request as proof of finished work, but lets an open one keep the worktree", () => {
     expect(decide([pr({ isCrossRepository: true })])).toBe("keep");
-    expect(decide([pr(), pr({ state: "OPEN", isCrossRepository: true })])).toBe("remove");
+    expect(decide([pr(), pr({ state: "OPEN", isCrossRepository: true })])).toBe("keep");
   });
 
   it("keeps without a pull request, or without a time it finished", () => {
@@ -261,6 +262,13 @@ describe("against a real repository", () => {
     await chmod(root, 0o555);
     expect((await inspectWorktree(path)).obstacle).toBe(root);
     await chmod(root, 0o755);
+
+    const objects = join(main, ".git", "worktrees", "feat", "modules");
+    await mkdir(objects);
+    await writeFile(join(objects, "pack"), "x");
+    await chmod(objects, 0o555);
+    expect((await inspectWorktree(path)).obstacle).toBe(objects);
+    await chmod(objects, 0o755);
   });
 
   it("finds a worktree of any repository inside, and forgets one whose directory is gone", async () => {
@@ -284,6 +292,29 @@ describe("against a real repository", () => {
     const elsewhere = join(root, "sub-fix");
     git(join(path, "sub"), "worktree", "add", "-q", "-b", "fix", elsewhere);
     expect((await inspectWorktree(path)).dependents).toEqual([elsewhere]);
+  });
+
+  it("finds a worktree made from a clone inside", async () => {
+    const path = await addWorktree("feat");
+    const clone = join(path, "tmp", "clone");
+    git(root, "clone", "-q", main, clone);
+    expect((await inspectWorktree(path)).dependents).toEqual([]);
+
+    const elsewhere = join(root, "clone-fix");
+    git(clone, "worktree", "add", "-q", "-b", "fix", elsewhere);
+    expect((await inspectWorktree(path)).dependents).toEqual([elsewhere]);
+  });
+
+  it("recognises a user that reached the worktree through a symlink", async () => {
+    const path = await addWorktree("feat");
+    await symlink(root, `${root}-link`);
+    try {
+      const users = [{ path: join(`${root}-link`, "feat"), description: "" }];
+      expect(await findUser(path, users)).toBeNull();
+      expect(await findUser(path, await resolveUsers(users))).not.toBeNull();
+    } finally {
+      await rm(`${root}-link`);
+    }
   });
 
   it("counts a hard-linked file only when every link goes", async () => {

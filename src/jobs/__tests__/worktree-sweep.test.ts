@@ -1,6 +1,18 @@
+import { execFileSync, spawn } from "node:child_process";
+import { existsSync, realpathSync } from "node:fs";
+import { mkdtemp, mkdir, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { PullRequestState } from "../../lib/container-sweep.js";
-import type { WorktreeEntry } from "../../lib/worktree-sweep.js";
+import {
+  inspectWorktree,
+  listProcessUsers,
+  listWorktrees,
+  measureReclaimable,
+  removeWorktree,
+  type WorktreeEntry,
+} from "../../lib/worktree-sweep.js";
 import { parseWorktreeSweepArgs, runWorktreeSweep, type WorktreeSweepDeps } from "../worktree-sweep.js";
 
 const NOW = new Date("2026-08-25T12:00:00Z");
@@ -12,6 +24,16 @@ function entry(branch: string, over: Partial<WorktreeEntry> = {}): WorktreeEntry
 
 function merged(at = OLD): PullRequestState[] {
   return [{ number: 7, state: "MERGED", url: "", mergedAt: at, closedAt: at }];
+}
+
+/** Answers with `first` once, then with `later`. */
+function once<T>(first: T, later: T): () => Promise<T> {
+  let asked = false;
+  return async () => {
+    if (asked) return later;
+    asked = true;
+    return first;
+  };
 }
 
 function setup(over: Partial<WorktreeSweepDeps> & { entries?: WorktreeEntry[] } = {}) {
@@ -85,6 +107,25 @@ describe("runWorktreeSweep", () => {
     });
     await t.run();
     expect(t.removed).toEqual(["/w/one"]);
+  });
+
+  it("decides again right before each removal", async () => {
+    const changes: Array<Partial<WorktreeSweepDeps>> = [
+      { listWorktrees: once([entry("feat")], [entry("new-work", { path: "/w/feat" })]) },
+      { listWorktrees: once([entry("feat")], [entry("feat", { locked: true })]) },
+      { listWorktrees: once([entry("feat")], []) },
+      { findPullRequests: once(merged(), [{ ...merged()[0], state: "OPEN", mergedAt: null, closedAt: null }]) },
+    ];
+    for (const over of changes) {
+      const t = setup({
+        entries: [entry("feat")],
+        findPullRequests: async (_, branch) => (branch === "feat" ? merged() : []),
+        ...over,
+      });
+      await t.run();
+      expect(t.removed).toEqual([]);
+      expect(t.log()).toContain("残す /w/feat");
+    }
   });
 
   it("stops before deleting anything when it cannot tell what is in use", async () => {
@@ -180,5 +221,51 @@ describe("runWorktreeSweep", () => {
     const all = setup({ entries, findPullRequests: () => Promise.reject(new Error("HTTP 401")) });
     await expect(all.run()).rejects.toThrow("HTTP 401");
     expect(all.removed).toEqual([]);
+  });
+});
+
+describe("runWorktreeSweep on a real repository", () => {
+  it("removes only the finished worktree nobody is in", async () => {
+    const root = realpathSync(await mkdtemp(join(tmpdir(), "worktree-sweep-job-")));
+    const main = join(root, "main");
+    const git = (...args: string[]) =>
+      execFileSync("git", ["-C", main, "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+        encoding: "utf-8",
+        stdio: ["ignore", "pipe", "ignore"],
+      });
+    await mkdir(join(main, "node_modules"), { recursive: true });
+    await writeFile(join(main, "node_modules", "dep.js"), "kept");
+    git("init", "-q", "-b", "main");
+    git("commit", "-q", "--allow-empty", "-m", "init");
+    for (const name of ["finished", "recent", "occupied", "no-pr"]) {
+      git("worktree", "add", "-q", "-b", name, join(root, name));
+      await symlink(join(main, "node_modules"), join(root, name, "node_modules"));
+    }
+    const occupant = spawn("sleep", ["60"], { cwd: join(root, "occupied"), stdio: "ignore" });
+
+    try {
+      const { run, log } = setup({
+        loadRepositories: async () => [{ label: "repo-a", path: main, baseBranch: "main", group: "work" }],
+        listWorktrees,
+        findPullRequests: async (_, branch) =>
+          branch === "no-pr" ? [] : merged(branch === "recent" ? "2026-08-01T00:00:00Z" : OLD),
+        listLiveUsers: () => listProcessUsers(),
+        inspect: inspectWorktree,
+        removeWorktree,
+        measureReclaimable,
+      });
+      const present = () => ["finished", "recent", "occupied", "no-pr"].filter((n) => existsSync(join(root, n)));
+
+      await run(true);
+      expect(present()).toHaveLength(4);
+      await run();
+      expect(present()).toEqual(["recent", "occupied", "no-pr"]);
+      expect(log()).toContain(`使用中: プロセス ${occupant.pid}`);
+      expect(existsSync(join(main, "node_modules", "dep.js"))).toBe(true);
+      expect(git("branch", "--list", "finished")).toContain("finished");
+    } finally {
+      occupant.kill();
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

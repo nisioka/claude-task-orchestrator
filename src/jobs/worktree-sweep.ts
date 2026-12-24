@@ -18,6 +18,7 @@ import {
   listWorktrees,
   measureReclaimable,
   removeWorktree,
+  resolveUsers,
   screenWorktree,
   selectRepositories,
   summarizeError,
@@ -51,7 +52,7 @@ export interface WorktreeSweepDeps {
   findPullRequests(cwd: string, branch: string): Promise<PullRequestState[]>;
   /** Read once: listing sessions is slow, and a new one also shows up as a process. */
   listAgentUsers(): Promise<PathUser[]>;
-  /** Read again before every removal, because a long run outlives its first look. */
+  /** Read again before every removal. */
   listLiveUsers(): Promise<PathUser[]>;
   inspect(path: string): Promise<WorktreeInspection>;
   removeWorktree(repositoryPath: string, path: string): Promise<void>;
@@ -70,7 +71,7 @@ function defaultDeps(): WorktreeSweepDeps {
     listAgentUsers: async () => {
       const agents = await tryListAgents(orchestrator.claudeExecutable);
       if (agents === null) throw new Error("セッションの一覧を読めないため、使用中かを確かめられません");
-      return agentUsers(agents, await listDaemonJobs());
+      return resolveUsers(agentUsers(agents, await listDaemonJobs()));
     },
     listLiveUsers: async () => {
       const [processes, mounts, containers] = await Promise.all([
@@ -78,7 +79,7 @@ function defaultDeps(): WorktreeSweepDeps {
         listMountUsers(),
         listContainers(),
       ]);
-      return [...processes, ...mounts, ...containerUsers(containers)];
+      return [...processes, ...mounts, ...(await resolveUsers(containerUsers(containers)))];
     },
     inspect: inspectWorktree,
     removeWorktree,
@@ -148,6 +149,14 @@ async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps
     }
   };
 
+  /** Ask everything again about one worktree. `null` means it is still to be removed. */
+  const whyKeepNow = async (entry: WorktreeEntry, repository: RepositoryMapping): Promise<string | null> => {
+    const current = (await deps.listWorktrees(repository.path)).find((e) => e.path === entry.path);
+    if (!current) return "調べた後に無くなった";
+    const decision = await decide(current, repository);
+    return decision.action === "remove" ? null : decision.reason;
+  };
+
   for (const repository of repositories) {
     try {
       const entries = (await deps.listWorktrees(repository.path)).filter((e) => !seen.has(e.path));
@@ -192,14 +201,14 @@ async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps
     const targets = decisions
       .filter((d) => d.action === "remove")
       .sort((a, b) => b.entry.path.length - a.entry.path.length);
-    const inspections = blind
-      ? []
-      : await mapLimit(targets, WALK_CONCURRENCY, (d) => deps.inspect(d.entry.path));
+    // A rehearsal deletes nothing, so it can look at everything at once and look only once.
+    const rehearsed = args.dryRun
+      ? await mapLimit(targets, WALK_CONCURRENCY, (d) => deps.inspect(d.entry.path))
+      : null;
 
     for (const [index, { entry, reason }] of targets.entries()) {
       if (!blind) {
         try {
-          // A rehearsal deletes nothing, so its first look stays good for the whole run.
           if (live === null || !args.dryRun) live = await deps.listLiveUsers();
         } catch (error) {
           blind = true;
@@ -210,14 +219,6 @@ async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps
         keep("使用中かを確かめられない");
         continue;
       }
-
-      const { obstacle, dependents } = inspections[index];
-      const dependent = dependents.find((path) => !gone.has(path));
-      if (dependent) {
-        keep("消すと壊れる worktree がある");
-        deps.log(`${prefix}残す ${entry.path}: 消すと壊れる worktree がある: ${dependent}`);
-        continue;
-      }
       const user = await findUser(entry.path, [...sessions, ...live]);
       if (user) {
         result.inUse += 1;
@@ -225,6 +226,20 @@ async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps
         continue;
       }
       try {
+        // The first run removes for many minutes, long enough for the survey to go stale.
+        const changed = args.dryRun ? null : await whyKeepNow(entry, repository);
+        if (changed !== null) {
+          keep(changed);
+          deps.log(`${prefix}残す ${entry.path}: ${changed}`);
+          continue;
+        }
+        const { obstacle, dependents } = rehearsed?.[index] ?? (await deps.inspect(entry.path));
+        const dependent = dependents.find((path) => !gone.has(path));
+        if (dependent) {
+          keep("消すと壊れる worktree がある");
+          deps.log(`${prefix}残す ${entry.path}: 消すと壊れる worktree がある: ${dependent}`);
+          continue;
+        }
         if (obstacle) throw new Error(`自分の権限では消せないものがあります: ${obstacle}`);
         if (!args.dryRun) await deps.removeWorktree(repository.path, entry.path);
         gone.add(entry.path);
