@@ -90,6 +90,8 @@ export interface PullRequestState {
   url: string;
   mergedAt: string | null;
   closedAt: string | null;
+  /** The head lives in another repository, so only the branch name matches. */
+  isCrossRepository?: boolean;
 }
 
 export type SweepAction =
@@ -492,7 +494,7 @@ export async function findPullRequests(
       "--head", branch,
       "--state", "all",
       "--limit", "20",
-      "--json", "number,state,url,mergedAt,closedAt",
+      "--json", "number,state,url,mergedAt,closedAt,isCrossRepository",
     ],
     { cwd, maxBuffer: 10 * 1024 * 1024 },
   );

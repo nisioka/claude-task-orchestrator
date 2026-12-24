@@ -31,7 +31,7 @@ function setup(over: Partial<WorktreeSweepDeps> & { entries?: WorktreeEntry[] } 
     findPullRequests: async () => merged(),
     listAgentUsers: async () => [],
     listLiveUsers: async () => [],
-    findObstacle: async () => null,
+    inspect: async () => ({ obstacle: null, dependents: [] }),
     removeWorktree: async (_, path) => {
       removed.push(path);
     },
@@ -93,27 +93,75 @@ describe("runWorktreeSweep", () => {
     expect(t.removed).toEqual([]);
   });
 
-  it("keeps an outer worktree while one inside it stays, and removes both once both are finished", async () => {
-    const entries = [entry("outer"), entry("inner", { path: "/w/outer/.claude/worktrees/inner" })];
+  it("keeps a worktree another one depends on, and removes both once both are finished", async () => {
+    const inner = "/w/outer/.claude/worktrees/inner";
+    const entries = [entry("outer"), entry("inner", { path: inner })];
+    const inspect = async (path: string) => ({ obstacle: null, dependents: path === "/w/outer" ? [inner] : [] });
     const kept = setup({
       entries,
+      inspect,
       findPullRequests: async (_, branch) => merged(branch === "inner" ? "2026-08-20T00:00:00Z" : OLD),
     });
     await kept.run();
     expect(kept.removed).toEqual([]);
 
-    const both = setup({ entries });
+    const both = setup({ entries, inspect });
     await both.run();
-    expect(both.removed).toEqual(["/w/outer/.claude/worktrees/inner", "/w/outer"]);
+    expect(both.removed).toEqual([inner, "/w/outer"]);
   });
 
   it("carries on past a worktree it cannot delete, and reports it at the end", async () => {
     const t = setup({
       entries: [entry("stuck"), entry("feat")],
-      findObstacle: async (path) => (path === "/w/stuck" ? "/w/stuck/build" : null),
+      inspect: async (path) => ({ obstacle: path === "/w/stuck" ? "/w/stuck/build" : null, dependents: [] }),
     });
     await expect(t.run()).rejects.toThrow("/w/stuck/build");
     expect(t.removed).toEqual(["/w/feat"]);
+  });
+
+  it("marks a dry run's failure as already notified, so that nothing is sent", async () => {
+    const inspect = async () => ({ obstacle: "/w/feat/build", dependents: [] });
+    await expect(setup({ inspect }).run(true)).rejects.toMatchObject({ notified: true });
+    await expect(setup({ inspect }).run()).rejects.not.toHaveProperty("notified");
+  });
+
+  it("reports what already failed when it later loses sight of what is in use, and stops deleting", async () => {
+    let looks = 0;
+    const t = setup({
+      entries: [entry("stuck"), entry("one"), entry("two")],
+      inspect: async (path) => ({ obstacle: path === "/w/stuck" ? "/w/stuck/build" : null, dependents: [] }),
+      listLiveUsers: async () => {
+        if (++looks > 2) throw new Error("docker に繋がらない");
+        return [];
+      },
+    });
+    const failure = await t.run().catch((e: Error) => e.message);
+    expect(failure).toContain("/w/stuck/build");
+    expect(failure).toContain("docker に繋がらない");
+    expect(t.removed).toEqual(["/w/one"]);
+  });
+
+  it("never removes a checkout the configuration points at", async () => {
+    const t = setup({ entries: [entry("elsewhere", { path: "/r", isMain: true }), entry("feat", { path: "/r/a" })] });
+    await t.run();
+    expect(t.removed).toEqual([]);
+  });
+
+  it("protects the base branch of every configured repository", async () => {
+    const t = setup({
+      entries: [entry("release/v2")],
+      loadRepositories: async () => [
+        { label: "app", path: "/r/a", baseBranch: "main", group: "work" },
+        { label: "app-v2", path: "/r/a", baseBranch: "release/v2", group: "work" },
+      ],
+    });
+    await t.run();
+    expect(t.removed).toEqual([]);
+  });
+
+  it("says why a command failed, not only which one", async () => {
+    const error = Object.assign(new Error("Command failed: gh pr list\nHTTP 401"), { stderr: "\nHTTP 401: Bad credentials\n" });
+    await expect(setup({ findPullRequests: () => Promise.reject(error) }).run()).rejects.toThrow("Bad credentials");
   });
 
   it("stays quiet about one failed lookup, and speaks up when every lookup failed", async () => {

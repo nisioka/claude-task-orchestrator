@@ -1,3 +1,4 @@
+import { realpath } from "node:fs/promises";
 import { loadCoreConfig } from "../lib/core-config.js";
 import { listDaemonJobs, tryListAgents } from "../lib/agent-runtime.js";
 import { findPullRequests, listContainers, type PullRequestState } from "../lib/container-sweep.js";
@@ -9,18 +10,21 @@ import {
   containerUsers,
   decideByPullRequests,
   DEFAULT_RETENTION_DAYS,
-  findNested,
-  findObstacle,
   findUser,
+  inspectWorktree,
+  isInside,
+  listMountUsers,
   listProcessUsers,
   listWorktrees,
   measureReclaimable,
   removeWorktree,
   screenWorktree,
   selectRepositories,
+  summarizeError,
   type PathUser,
   type WorktreeDecision,
   type WorktreeEntry,
+  type WorktreeInspection,
 } from "../lib/worktree-sweep.js";
 import type { TaskGroup } from "../lib/tasks/types.js";
 
@@ -49,7 +53,7 @@ export interface WorktreeSweepDeps {
   listAgentUsers(): Promise<PathUser[]>;
   /** Read again before every removal, because a long run outlives its first look. */
   listLiveUsers(): Promise<PathUser[]>;
-  findObstacle(path: string): Promise<string | null>;
+  inspect(path: string): Promise<WorktreeInspection>;
   removeWorktree(repositoryPath: string, path: string): Promise<void>;
   measureReclaimable(paths: string[]): Promise<number>;
   log(line: string): void;
@@ -69,10 +73,14 @@ function defaultDeps(): WorktreeSweepDeps {
       return agentUsers(agents, await listDaemonJobs());
     },
     listLiveUsers: async () => {
-      const [processes, containers] = await Promise.all([listProcessUsers(), listContainers()]);
-      return [...processes, ...containerUsers(containers)];
+      const [processes, mounts, containers] = await Promise.all([
+        listProcessUsers(),
+        listMountUsers(),
+        listContainers(),
+      ]);
+      return [...processes, ...mounts, ...containerUsers(containers)];
     },
-    findObstacle,
+    inspect: inspectWorktree,
     removeWorktree,
     measureReclaimable,
     log: (line) => console.log(line),
@@ -105,42 +113,65 @@ export async function runWorktreeSweep(
   now: Date = new Date(),
   deps: WorktreeSweepDeps = defaultDeps(),
 ): Promise<void> {
-  const prefix = args.dryRun ? "[dry-run] " : "";
-  const repositories = selectRepositories(await deps.loadRepositories(), deps.group);
-  if (repositories.length === 0) throw new Error("対象のリポジトリがありません");
+  try {
+    await sweep(args, now, deps);
+  } catch (error) {
+    // The dispatcher notifies about anything not marked this way, and a rehearsal sends nothing.
+    if (args.dryRun && error instanceof Error) Object.assign(error, { notified: true });
+    throw error;
+  }
+}
 
+async function sweep(args: WorktreeSweepArgs, now: Date, deps: WorktreeSweepDeps): Promise<void> {
+  const prefix = args.dryRun ? "[dry-run] " : "";
+  const configured = await deps.loadRepositories();
+  const repositories = selectRepositories(configured, deps.group);
+  if (repositories.length === 0) throw new Error("対象のリポジトリがありません");
+  const baseBranches = configured.map((r) => r.baseBranch);
+  const checkouts = await Promise.all(configured.map((r) => realpath(r.path).catch(() => r.path)));
+
+  const sessions = await deps.listAgentUsers();
   const failures: string[] = [];
   const seen = new Set<string>();
   const surveyed: Array<{ repository: RepositoryMapping; decisions: WorktreeDecision[] }> = [];
+
+  const decide = async (entry: WorktreeEntry, repository: RepositoryMapping): Promise<WorktreeDecision> => {
+    const ruledOut = checkouts.some((checkout) => isInside(checkout, entry.path))
+      ? "リポジトリの本体"
+      : screenWorktree(entry, baseBranches);
+    if (ruledOut !== null || entry.branch === null) return { entry, action: "keep", reason: ruledOut ?? "" };
+    try {
+      const prs = await deps.findPullRequests(repository.path, entry.branch);
+      return { ...decideByPullRequests(entry, prs, now, args.retentionDays), lookup: "answered" };
+    } catch (error) {
+      return { entry, action: "keep", reason: "PR を引けなかった", lookup: "failed", lookupError: summarizeError(error) };
+    }
+  };
 
   for (const repository of repositories) {
     try {
       const entries = (await deps.listWorktrees(repository.path)).filter((e) => !seen.has(e.path));
       for (const entry of entries) seen.add(entry.path);
-      const decisions = await mapLimit(entries, LOOKUP_CONCURRENCY, (entry) =>
-        decide(entry, repository, args, now, deps),
-      );
+      const decisions = await mapLimit(entries, LOOKUP_CONCURRENCY, (entry) => decide(entry, repository));
       surveyed.push({ repository, decisions });
 
-      const unanswered = decisions.filter((d) => d.lookupError !== undefined);
+      const unanswered = decisions.filter((d) => d.lookup === "failed");
       for (const d of unanswered) {
         deps.log(`${prefix}残す ${d.entry.path}: PR を引けなかった: ${d.lookupError}`);
       }
       // A stray failure heals next run. Every lookup failing is an expired login or
       // a lost remote, and would otherwise look like a quiet run forever.
-      const asked = entries.filter((e) => screenWorktree(e, repository.baseBranch) === null);
-      if (asked.length > 0 && unanswered.length === asked.length) {
+      if (unanswered.length > 0 && !decisions.some((d) => d.lookup === "answered")) {
         failures.push(`${repository.label}: PR を1つも引けませんでした: ${unanswered[0].lookupError}`);
       }
     } catch (error) {
-      failures.push(`${repository.label}: worktree の一覧を読めませんでした: ${firstLine(error)}`);
+      failures.push(`${repository.label}: worktree の一覧を読めませんでした: ${summarizeError(error)}`);
     }
   }
 
-  const sessions = await deps.listAgentUsers();
-  // A rehearsal deletes nothing, so its first look stays good for the whole run.
-  const rehearsal = args.dryRun ? await deps.listLiveUsers() : null;
-  const remaining = new Set(seen);
+  let live: PathUser[] | null = null;
+  let blind = false;
+  const gone = new Set<string>();
   const results: RepositoryResult[] = [];
 
   for (const { repository, decisions } of surveyed) {
@@ -154,41 +185,55 @@ export async function runWorktreeSweep(
       bytes: 0,
     };
     results.push(result);
-    for (const d of decisions) {
-      if (d.action === "keep") result.kept.set(d.reason, (result.kept.get(d.reason) ?? 0) + 1);
-    }
+    const keep = (reason: string) => result.kept.set(reason, (result.kept.get(reason) ?? 0) + 1);
+    for (const d of decisions) if (d.action === "keep") keep(d.reason);
 
     // Deepest first, so an outer worktree is free to go once the ones inside it have gone.
     const targets = decisions
       .filter((d) => d.action === "remove")
       .sort((a, b) => b.entry.path.length - a.entry.path.length);
-    const obstacles = await mapLimit(targets, WALK_CONCURRENCY, (d) => deps.findObstacle(d.entry.path));
+    const inspections = blind
+      ? []
+      : await mapLimit(targets, WALK_CONCURRENCY, (d) => deps.inspect(d.entry.path));
 
     for (const [index, { entry, reason }] of targets.entries()) {
-      const nested = findNested(entry.path, remaining);
-      if (nested) {
-        const kept = "中に残す worktree がある";
-        result.kept.set(kept, (result.kept.get(kept) ?? 0) + 1);
-        deps.log(`${prefix}残す ${entry.path}: ${kept}: ${nested}`);
+      if (!blind) {
+        try {
+          // A rehearsal deletes nothing, so its first look stays good for the whole run.
+          if (live === null || !args.dryRun) live = await deps.listLiveUsers();
+        } catch (error) {
+          blind = true;
+          failures.push(`使用中かを確かめられないため、残りを消さずに止めました: ${summarizeError(error)}`);
+        }
+      }
+      if (blind || live === null) {
+        keep("使用中かを確かめられない");
         continue;
       }
-      const user = await findUser(entry.path, [...sessions, ...(rehearsal ?? (await deps.listLiveUsers()))]);
+
+      const { obstacle, dependents } = inspections[index];
+      const dependent = dependents.find((path) => !gone.has(path));
+      if (dependent) {
+        keep("消すと壊れる worktree がある");
+        deps.log(`${prefix}残す ${entry.path}: 消すと壊れる worktree がある: ${dependent}`);
+        continue;
+      }
+      const user = await findUser(entry.path, [...sessions, ...live]);
       if (user) {
         result.inUse += 1;
         deps.log(`${prefix}飛ばす ${entry.path}: 使用中: ${user.description}`);
         continue;
       }
       try {
-        const obstacle = obstacles[index];
         if (obstacle) throw new Error(`自分の権限では消せないものがあります: ${obstacle}`);
         if (!args.dryRun) await deps.removeWorktree(repository.path, entry.path);
-        remaining.delete(entry.path);
+        gone.add(entry.path);
         result.removed.push(entry.path);
         deps.log(`${prefix}消す ${entry.path}: ${reason}`);
       } catch (error) {
         result.failed += 1;
-        failures.push(`${entry.path}: ${firstLine(error)}`);
-        deps.log(`${prefix}消せない ${entry.path}: ${firstLine(error)}`);
+        failures.push(`${entry.path}: ${summarizeError(error)}`);
+        deps.log(`${prefix}消せない ${entry.path}: ${summarizeError(error)}`);
       }
     }
 
@@ -210,25 +255,6 @@ export async function runWorktreeSweep(
   }
 }
 
-async function decide(
-  entry: WorktreeEntry,
-  repository: RepositoryMapping,
-  args: WorktreeSweepArgs,
-  now: Date,
-  deps: WorktreeSweepDeps,
-): Promise<WorktreeDecision> {
-  const ruledOut = screenWorktree(entry, repository.baseBranch);
-  if (ruledOut !== null || entry.branch === null) {
-    return { entry, action: "keep", reason: ruledOut ?? "" };
-  }
-  try {
-    const prs = await deps.findPullRequests(repository.path, entry.branch);
-    return decideByPullRequests(entry, prs, now, args.retentionDays);
-  } catch (error) {
-    return { entry, action: "keep", reason: "PR を引けなかった", lookupError: firstLine(error) };
-  }
-}
-
 function describeResult(result: RepositoryResult, dryRun: boolean): string {
   const kept = [...result.kept]
     .sort((a, b) => b[1] - a[1])
@@ -244,8 +270,4 @@ function describeResult(result: RepositoryResult, dryRun: boolean): string {
 
 export function formatBytes(bytes: number): string {
   return `${(bytes / 1024 ** 3).toFixed(1)} GB`;
-}
-
-function firstLine(error: unknown): string {
-  return (error instanceof Error ? error.message : String(error)).split("\n")[0];
 }

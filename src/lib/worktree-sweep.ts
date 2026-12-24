@@ -8,8 +8,9 @@
  */
 
 import { execFile, spawn } from "node:child_process";
-import { readdir, readFile, readlink, realpath } from "node:fs/promises";
-import { join } from "node:path";
+import { constants } from "node:fs";
+import { access, readdir, readFile, readlink, realpath } from "node:fs/promises";
+import { dirname, join, resolve as resolvePath } from "node:path";
 import { promisify } from "node:util";
 import { isRunningAgent, type AgentSummary } from "./agent-runtime.js";
 import {
@@ -27,7 +28,7 @@ const DAY_MS = 24 * 60 * 60 * 1000;
 
 export const DEFAULT_RETENTION_DAYS = 60;
 
-/** Never removed, whatever their pull requests say. A repository's own base branch is added to these. */
+/** Never removed, whatever their pull requests say. The configured base branches are added to these. */
 export const PROTECTED_BRANCHES: readonly string[] = [
   "main",
   "master",
@@ -107,26 +108,28 @@ export interface WorktreeDecision {
   /** Japanese, for the log. Kept worktrees are counted by this text, so it carries no per-worktree detail. */
   reason: string;
   pr?: PullRequestState;
-  /** The pull request lookup failed, as opposed to finding nothing. */
+  /** Absent when the worktree was ruled out before asking. */
+  lookup?: "answered" | "failed";
   lookupError?: string;
 }
 
 /** What rules a worktree out before its pull requests are worth asking for. */
-export function screenWorktree(entry: WorktreeEntry, baseBranch: string): string | null {
+export function screenWorktree(entry: WorktreeEntry, baseBranches: readonly string[]): string | null {
   if (entry.isMain) return "リポジトリの本体";
   if (entry.missing) return "ディレクトリが無く登録だけが残っている";
   if (entry.locked) return "git worktree lock がかかっている";
   if (entry.branch === null) return "detached HEAD でブランチが分からない";
-  if (entry.branch === baseBranch || PROTECTED_BRANCHES.includes(entry.branch)) return "保護ブランチ";
+  if ([...PROTECTED_BRANCHES, ...baseBranches].includes(entry.branch)) return "保護ブランチ";
   return null;
 }
 
 export function decideByPullRequests(
   entry: WorktreeEntry,
-  prs: PullRequestState[],
+  found: PullRequestState[],
   now: Date,
   retentionDays: number,
 ): WorktreeDecision {
+  const prs = found.filter((pr) => !pr.isCrossRepository);
   if (prs.length === 0) return { entry, action: "keep", reason: "PR が無い" };
 
   const open = prs.find((pr) => pr.state === "OPEN");
@@ -151,15 +154,7 @@ export function decideByPullRequests(
   };
 }
 
-/** A worktree living inside this one. Removing the outer directory would take it along. */
-export function findNested(path: string, others: Iterable<string>): string | null {
-  for (const other of others) {
-    if (other !== path && isInside(other, path)) return other;
-  }
-  return null;
-}
-
-function isInside(path: string, directory: string): boolean {
+export function isInside(path: string, directory: string): boolean {
   return path === directory || path.startsWith(`${directory.replace(/\/+$/, "")}/`);
 }
 
@@ -218,26 +213,100 @@ export function containerUsers(rows: ContainerRow[]): PathUser[] {
     .map((row) => ({ path: row.workingDir, description: `コンテナ ${row.name}` }));
 }
 
+/**
+ * Every mount point, read as something in use: deleting would reach through it
+ * into files that live elsewhere.
+ */
+export async function listMountUsers(path = "/proc/self/mountinfo"): Promise<PathUser[]> {
+  return parseMountInfo(await readFile(path, "utf-8"));
+}
+
+export function parseMountInfo(raw: string): PathUser[] {
+  return raw
+    .split("\n")
+    .map((line) => line.split(" ")[4])
+    .filter((point): point is string => Boolean(point))
+    .map((point) => {
+      const path = point.replace(/\\([0-7]{3})/g, (_, octal: string) => String.fromCharCode(parseInt(octal, 8)));
+      return { path, description: `マウント ${path}` };
+    });
+}
+
 // ─── Removal ────────────────────────────────────────────────────────
 
+export interface WorktreeInspection {
+  /** Something this user cannot delete, or could not look into. */
+  obstacle: string | null;
+  /** Worktrees of any repository that would be broken along with this one. */
+  dependents: string[];
+}
+
 /**
- * A directory whose contents this user cannot delete, or `null`.
+ * Look for what makes a worktree unsafe to remove.
  *
  * Asked before removing because git drops the registration even when deleting
  * the files fails halfway, and a directory without one is never found again.
  * An empty directory is no obstacle: only its parent has to be writable.
  */
-export async function findObstacle(path: string): Promise<string | null> {
+export async function inspectWorktree(path: string): Promise<WorktreeInspection> {
+  const parent = dirname(path);
+  if (!(await isWritable(parent))) return { obstacle: parent, dependents: [] };
+
+  const gitDir = await gitDirOf(path);
+  if (gitDir === null) return { obstacle: join(path, ".git"), dependents: [] };
+
   try {
-    const { stdout } = await execFileAsync("find", [
-      path, "-xdev", "-type", "d", "!", "-writable", "!", "-empty", "-print", "-quit",
+    const found = await findPaths([
+      path, "-xdev",
+      "(", "-type", "d", "!", "-writable", "!", "-empty", "-printf", "D%p\\0", ")",
+      "-o", "(", "-type", "f", "-name", ".git", "-printf", "G%p\\0", ")",
     ]);
-    return stdout.trim() || null;
+    const obstacle = found.find((f) => f.startsWith("D"))?.slice(1) ?? null;
+    const gitFiles = found.filter((f) => f.startsWith("G")).map((f) => f.slice(1));
+
+    const dependents = new Set<string>();
+    for (const file of gitFiles) {
+      if (dirname(file) === path) continue;
+      // A submodule's `.git` file points at `modules/`, a worktree's at `worktrees/<id>`.
+      const target = (await readFile(file, "utf-8")).trim();
+      if (/\/worktrees\/[^/]+$/.test(target)) dependents.add(dirname(file));
+    }
+    // git keeps a submodule's repository under this worktree's own admin
+    // directory, so worktrees made from the submodule lose theirs with it.
+    const modules = join(gitDir, "modules");
+    if (await pathExists(modules)) {
+      const links = await findPaths([modules, "-type", "f", "-path", "*/worktrees/*/gitdir", "-print0"]);
+      for (const link of links) {
+        const gitFile = resolvePath(dirname(link), (await readFile(link, "utf-8")).trim());
+        if (await pathExists(gitFile)) dependents.add(dirname(gitFile));
+      }
+    }
+    return { obstacle, dependents: [...dependents] };
   } catch (error) {
-    // An unreadable directory ends up here, and nothing is known about its contents.
-    const { stdout, stderr } = error as { stdout?: string; stderr?: string };
-    return stdout?.trim() || stderr?.trim().split("\n")[0] || (error as Error).message;
+    return { obstacle: summarizeError(error), dependents: [] };
   }
+}
+
+async function findPaths(args: string[]): Promise<string[]> {
+  const { stdout } = await execFileAsync("find", args, { maxBuffer: 64 * 1024 * 1024 });
+  return stdout.split("\0").filter(Boolean);
+}
+
+async function isWritable(path: string): Promise<boolean> {
+  try {
+    await access(path, constants.W_OK);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+/** One line saying why. A failed command's message only repeats the command; the cause is on stderr. */
+export function summarizeError(error: unknown): string {
+  const stderr = (error as { stderr?: unknown } | null)?.stderr;
+  const message = error instanceof Error ? error.message : String(error);
+  const lines = `${typeof stderr === "string" ? stderr : ""}\n${message}`.split("\n");
+  return lines.map((line) => line.trim()).find(Boolean) ?? "原因不明";
 }
 
 /** Remove the worktree and its registration. The branch stays. */

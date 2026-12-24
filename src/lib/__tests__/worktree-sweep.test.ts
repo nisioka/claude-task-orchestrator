@@ -11,12 +11,12 @@ import {
   agentUsers,
   containerUsers,
   decideByPullRequests,
-  findNested,
-  findObstacle,
   findUser,
+  inspectWorktree,
   listProcessUsers,
   listWorktrees,
   measureReclaimable,
+  parseMountInfo,
   parseWorktreeList,
   removeWorktree,
   screenWorktree,
@@ -87,11 +87,11 @@ describe("screenWorktree", () => {
     ["a protected branch", entry({ branch: "develop" })],
     ["the repository's own base branch", entry({ branch: "trunk" })],
   ])("rules out %s", (_, e) => {
-    expect(screenWorktree(e, "trunk")).not.toBeNull();
+    expect(screenWorktree(e, ["trunk"])).not.toBeNull();
   });
 
   it("lets an ordinary branch through", () => {
-    expect(screenWorktree(entry(), "trunk")).toBeNull();
+    expect(screenWorktree(entry(), ["trunk"])).toBeNull();
   });
 });
 
@@ -116,16 +116,14 @@ describe("decideByPullRequests", () => {
     expect(decide([pr(), pr({ number: 2, mergedAt: daysAgo(5) })])).toBe("keep");
   });
 
+  it("ignores a pull request from a fork that happens to use the same branch name", () => {
+    expect(decide([pr({ isCrossRepository: true })])).toBe("keep");
+    expect(decide([pr(), pr({ state: "OPEN", isCrossRepository: true })])).toBe("remove");
+  });
+
   it("keeps without a pull request, or without a time it finished", () => {
     expect(decide([])).toBe("keep");
     expect(decide([pr({ mergedAt: null, closedAt: null })])).toBe("keep");
-  });
-});
-
-describe("findNested", () => {
-  it("finds a worktree inside, and is not fooled by a shared prefix", () => {
-    expect(findNested("/w/a", ["/w/a", "/w/a-b"])).toBeNull();
-    expect(findNested("/w/a", ["/w/a", "/w/a/.claude/worktrees/b"])).toBe("/w/a/.claude/worktrees/b");
   });
 });
 
@@ -155,6 +153,12 @@ describe("users of a worktree", () => {
   it("counts a stopped container, and skips one started outside compose", () => {
     const row = { name: "db", project: "p", workingDir: "/w/a", state: "exited", createdAt: null };
     expect(containerUsers([row, { ...row, workingDir: "" }])).toHaveLength(1);
+  });
+
+  it("counts a mount point inside, whose contents live elsewhere", async () => {
+    const mounts = parseMountInfo("36 35 98:0 /data /w/a/my\\040data rw,noatime master:1 - ext3 /dev/root rw\n");
+    expect(mounts.map((m) => m.path)).toEqual(["/w/a/my data"]);
+    expect(await findUser("/w/a", mounts)).not.toBeNull();
   });
 
   it("sees this very process", async () => {
@@ -221,7 +225,7 @@ describe("against a real repository", () => {
     expect(git(main, "branch", "--list", "feat")).toContain("feat");
   });
 
-  it("removes a worktree whose submodule is checked out", async () => {
+  async function addWorktreeWithSubmodule(): Promise<string> {
     const sub = join(root, "sub");
     await mkdir(sub);
     git(sub, "init", "-q", "-b", "main");
@@ -230,6 +234,11 @@ describe("against a real repository", () => {
     git(main, "commit", "-q", "-m", "sub");
     const path = await addWorktree("feat");
     git(path, "submodule", "--quiet", "update", "--init");
+    return path;
+  }
+
+  it("removes a worktree whose submodule is checked out", async () => {
+    const path = await addWorktreeWithSubmodule();
     expect(existsSync(join(path, "sub", ".git"))).toBe(true);
 
     await removeWorktree(main, path);
@@ -242,12 +251,39 @@ describe("against a real repository", () => {
     const path = await addWorktree("feat");
     await mkdir(join(path, "build", "empty"), { recursive: true });
     await chmod(join(path, "build", "empty"), 0o555);
-    expect(await findObstacle(path)).toBeNull();
+    expect((await inspectWorktree(path)).obstacle).toBeNull();
 
     await writeFile(join(path, "build", "out"), "x");
     await chmod(join(path, "build"), 0o555);
-    expect(await findObstacle(path)).toBe(join(path, "build"));
+    expect((await inspectWorktree(path)).obstacle).toBe(join(path, "build"));
     await chmod(join(path, "build"), 0o755);
+
+    await chmod(root, 0o555);
+    expect((await inspectWorktree(path)).obstacle).toBe(root);
+    await chmod(root, 0o755);
+  });
+
+  it("finds a worktree of any repository inside, and forgets one whose directory is gone", async () => {
+    const other = join(root, "other");
+    await mkdir(other);
+    git(other, "init", "-q", "-b", "main");
+    git(other, "commit", "-q", "--allow-empty", "-m", "init");
+    const path = await addWorktree("feat");
+    const inner = join(path, "tmp", "inner");
+    git(other, "worktree", "add", "-q", "-b", "inner", inner);
+    expect((await inspectWorktree(path)).dependents).toEqual([inner]);
+
+    await rm(inner, { recursive: true });
+    expect((await inspectWorktree(path)).dependents).toEqual([]);
+  });
+
+  it("finds a worktree made from its submodule, but not the submodule itself", async () => {
+    const path = await addWorktreeWithSubmodule();
+    expect((await inspectWorktree(path)).dependents).toEqual([]);
+
+    const elsewhere = join(root, "sub-fix");
+    git(join(path, "sub"), "worktree", "add", "-q", "-b", "fix", elsewhere);
+    expect((await inspectWorktree(path)).dependents).toEqual([elsewhere]);
   });
 
   it("counts a hard-linked file only when every link goes", async () => {
